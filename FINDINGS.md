@@ -122,3 +122,12 @@ Run it: `sh dev/mkcorpus.sh OUT [real.mp4]`, `python dev/score.py file.mp4 0.7`,
 ## Prior art
 untrunc (anthwlock, mcx forks) and movrepair both require a working reference file. Commercial
 tools (Treasured, Wondershare, Stellar) are closed. We found no open reference-free tool.
+
+Closest published work: Altinisik & Sencar, "Automatic Generation of H.264 Parameter Sets to Recover
+Video File Fragments" (IEEE TIFS 2021, arXiv:2104.14522). It generates SPS/PPS blindly for
+forensic fragment carving, using a prevalence-ranked dictionary of 10 core header fields learned from
+~100K videos, a CABAC/CAVLC classifier and FFmpeg error messages, averaging 11.3 decoding trials per
+video. It targets a single coded I frame and does not reconstruct the container, audio, frame order or
+timing. Its findings agree with ours: only a handful of header fields vary in practice, and a phone
+model almost always uses one fixed SPS/PPS pair (31 models, 21 unique pairs). The paper cites the NFI's
+Defraser, a fragment-carving tool that uses a library of known headers.

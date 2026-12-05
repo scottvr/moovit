@@ -127,8 +127,17 @@ an entry in the waypoint table.
   - log2_max_frame_num, POC type and bit widths
   - reference frames, entropy coder, init QP, chroma offset, and so on
 - A decoder-checked search with a hand-built ranking as the baseline.
+- **Start from published work.** Altinisik & Sencar (IEEE TIFS 2021, arXiv:2104.14522) already
+  define and measure this search for H.264: 10 "core" SPS/PPS fields, a prevalence-ranked dictionary
+  built from ~48K videos, a byte-statistics classifier for CABAC vs CAVLC (AUC 0.97–0.98), FFmpeg
+  error messages used to prune the search (width set to one MB: "left block unavailable" means only the
+  width is wrong), and 11.3 decoding trials per video on average. Reimplement it as the baseline, then
+  add what moovit has that it lacks: frame_num width read off the bitstream, exact height from
+  concealment counts, x264/x265 settings strings, and multi-frame checks (frame_num/POC continuity
+  across P/B frames, not only the first I frame).
 - **ML component A: parameter ranker.** Byte statistics and early slice headers → likely encoder
-  family and parameters. Trained on the profile corpus (M4) plus synthetic encodes.
+  family and parameters. Trained on the profile corpus (M4), public smartphone datasets used in that
+  paper (VISION; check licenses), plus synthetic encodes.
 - **ML component B: plausibility scorer.** "Does this decoded frame look like natural video?" This is
   an oracle for the cases where the decoder is silent (CAVLC wrong-QP, wrong crop, wrong
   chroma offset). It could come from a small pretrained vision model; no custom training may be needed at first.
@@ -137,6 +146,31 @@ an entry in the waypoint table.
 - Compute: local first; Colab (tools/COLAB.md) only for training runs.
 
 **Exit:** no-SEI files from devices *not* in the profile DB recover, with a reported confidence that is calibrated against the scoreboard.
+
+## B Benchmark (parallel track; grows out of the M0 scoreboard)
+An open, reproducible benchmark for MP4 recovery tools. None exists for this niche.
+- **Test set:** crash-simulated files with ground truth (healthy originals), across encoders, devices,
+  cut points, padding and real crashes (OBS kill, phone power loss). Only shareable files.
+- **Tools:** moovit, untrunc forks, other open tools, and commercial tools (Treasured, Wondershare,
+  Stellar, …) run as an ordinary customer would run them.
+- **Measured, not claimed:**
+  - frames recovered, exact vs. damaged (framemd5 against the original)
+  - timing error and A/V sync
+  - whether a reference file is needed, and how close a match it must be
+  - claims made by the tool or its marketing, checked against the result
+  - run time, memory, price, license, and whether files leave the machine (uploads to a service)
+- **Reporting:** a results table per tool and version, with the harness public so anyone can rerun it.
+  Results are reported factually; no tool is described beyond what the measurements show.
+
+## F Forensic use (cross-cutting)
+Forensic examiners recover video from carved fragments and damaged devices, and need to defend how a
+result was produced. Much of moovit already fits; to make it explicit:
+- **Never modify the input.** Already true (output is a new file); add a mode that writes only the
+  report and new `moov`, plus input and output hashes.
+- **Reproducible report:** tool version, every decision with its provenance tag, the candidates tried
+  and rejected, so a second examiner can rerun and get the same result.
+- **Fragments without an `mdat` header:** start the frame walker at an arbitrary offset (carved
+  blocks, the paper's setting), not only at the start of an `mdat`.
 
 ## M6 Release
 - License decision (likely LGPL/GPL-compatible; PyAV/libav is LGPL, native SPS writing avoids x264).
