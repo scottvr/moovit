@@ -1,0 +1,155 @@
+# How moovit works
+
+This explains, in plain terms, what is left in a broken MP4, how moovit uses it, and where the limits
+are. None of the individual facts are secret: they come from the published H.264, HEVC, AAC and MP4
+specifications and from how common encoders behave. They are collected here so anyone can judge what
+recovery is possible, whichever tool they use. Test evidence for the claims is in
+[FINDINGS.md](../FINDINGS.md).
+
+## 1. What a "broken MP4" is
+
+An MP4 file is a series of boxes. Two matter here:
+
+- **`mdat`**: the media data. Every compressed video frame and audio frame, packed one after another.
+- **`moov`**: the index. Where each frame starts, how big it is, when to show it, and the codec
+  settings needed to decode it.
+
+Most recorders and many downloaders write the `moov` **last**, after all the media. If the recording
+crashes, the battery dies or the download stops early, the `mdat` is mostly intact but the `moov` was
+never written. Players refuse the file: the frames are there, but nothing says where they are or how to
+decode them.
+
+(Files written with `-movflags +faststart` put the `moov` first. Truncating those loses frames from the
+end, not the index, and most players cope.)
+
+## 2. What survives in the bytes
+
+Even with no index, the `mdat` is far from random:
+
+- **Video frames are length-prefixed.** In MP4, each H.264/HEVC frame is a sequence of units, each
+  starting with a 4-byte length and a 1-byte header whose bits must follow strict rules. A wrong guess
+  at a frame start almost never produces a believable length *and* header *and* a chain of further
+  units that lands exactly on the next frame.
+- **Audio frames have no sync marker** in MP4 (unlike `.aac` files, which use ADTS headers). But an AAC
+  decoder accepts a frame only if it ends exactly at the frame's real end marker, so the decoder itself
+  finds the boundary.
+- **Many encoders leave notes.** x264 and x265 write their complete settings as a text string inside
+  the first frame. Some streams also carry the codec headers (H.264 SPS/PPS) inline.
+- **Counters and checks are built into the codecs.** Frame numbers count up by exactly one per
+  reference frame, picture order counts follow the group-of-pictures pattern, and a correctly
+  configured decoder consumes each slice exactly to its last bit. These act like implicit checksums: a
+  wrong setting shows up as decode errors, not as a plausible-looking picture.
+
+## 3. Finding the frames
+
+moovit walks the `mdat` from the start. At each position it asks:
+
+1. Does a video frame start here? (Length prefixes and unit headers chain to a believable end.)
+2. Otherwise, does an audio frame start here? (The AAC decoder accepts exactly one length.)
+3. Otherwise, is this padding? (Runs of zero bytes, or `free`/`skip`/`wide` boxes, which some
+   cameras insert.)
+
+Weak calls, such as a very small audio frame or one that starts with a zero byte, are only accepted if
+something believable follows them. The audio configuration (AAC profile, sample-rate family, channel
+count) is found by trying each candidate and keeping the one that makes the most audio frames fit
+exactly between the video frames.
+
+In testing, every frame of a one-hour file (236,734 packets, including tens of thousands of tiny
+silent audio frames) was found at its exact byte offset.
+
+## 4. Where the codec settings come from
+
+To decode H.264, a player needs the SPS and PPS headers, normally stored in the lost `moov`. moovit
+gets them from the best available source, in this order:
+
+1. **In the stream itself**, if the encoder or muxer put them there.
+2. **From the encoder's own notes.** x264 records its full settings in the first frame. moovit feeds
+   those settings to an x264 encoder and takes the headers it produces. Resolution is not in those notes;
+   it is found by decoding the first keyframe at candidate sizes and checking which width makes the
+   decoded blocks fill whole rows.
+3. **From a short search.** Headers have only a handful of fields that vary between encoder versions
+   (for example the bit widths of two counters). Old x264 builds chose differently from new ones, so
+   moovit reads one width straight off the bitstream and tries the few possible values of the other,
+   keeping the combination that decodes cleanly.
+
+Planned sources (see [ROADMAP.md](../ROADMAP.md)): a healthy reference file (like untrunc), a shared
+database of known device settings, and a decoder-checked search ranked by a learned model for
+encoders that leave no notes.
+
+Then the frames are put in display order (from the picture order counts in each frame) and a new
+`moov` is written. The original bytes are left in place.
+
+## 5. What cannot be recovered, and why
+
+Some information existed **only** in the lost index. No tool can recover it from the media, and the
+report says so instead of hiding it:
+
+- **Variable frame rate.** Screen recorders and phones often vary the time between frames. Those
+  per-frame times lived in the index. moovit recovers such files at a constant rate.
+- **Frame rate without audio.** With audio, the ratio of video to audio frames gives the frame rate.
+  Video-only files have nothing to time against; the rate is a guess unless you supply `--fps`.
+- **30 vs 29.97 fps on short clips.** They differ by one frame every 33 seconds, too little to tell
+  apart in a short clip.
+- **44.1 vs 48 kHz audio without video.** Both use identical AAC tables. With video, the A/V ratio
+  separates them; audio-only files need `--sample-rate`.
+- **Audio start delay.** Encoders prepend a short delay to the audio (1024 samples for FFmpeg's encoder,
+  other values for others). It is recorded only in the index; moovit assumes FFmpeg's value.
+- **Display crop.** Video is coded in 16-pixel blocks, so a 1080-line picture is coded as 1088 lines
+  and cropped. The crop is sometimes visible as padding in the picture and sometimes not; moovit infers
+  it and labels it as inferred.
+- **Frames cut off at the end.** The last partial frame of a truncated file is gone.
+
+A tool that claims to recover these exactly without outside information is guessing.
+
+## 6. Reading the recovery report
+
+Every recovered value is tagged with how it was obtained:
+
+| tag | meaning | example |
+|---|---|---|
+| `given` | you supplied it | `--fps 60` |
+| `verified` | the decoder confirmed it | resolution |
+| `derived` | read directly off the bitstream | counter widths, channel count |
+| `estimated` | measured, but noisy | fps from the A/V frame ratio |
+| `inferred` | heuristic plus a prior | display crop |
+| `guessed` | default, no evidence | fps of a video-only file |
+
+If a recovery looks wrong (wrong speed, audio drift, black bars), the `estimated`, `inferred` and
+`guessed` values are where to look, and the matching command-line option is how to correct them.
+
+(The current prototype prints these as plain-text notes; the tagged report is in progress.)
+
+## 7. What different encoders and devices leave behind
+
+What can be recovered blind depends on what the encoder left in the stream. Entries marked
+**verified** have been tested; the rest are what is expected and still needs checking with real files.
+Contributions of `moovit scan` output from healthy clips are welcome.
+
+### Software encoders
+
+| encoder | leaves behind | status |
+|---|---|---|
+| x264 (any front end: FFmpeg, HandBrake, OBS, x264 CLI) | full settings string in the first frame | **verified**, builds from 2010 to 2024 |
+| x265 | full settings string in the first frame | expected; HEVC support planned |
+| AV1 encoders (libaom, SVT-AV1, rav1e) | codec configuration repeated in the stream at keyframes | expected |
+| VP9 (libvpx) | frame size in every frame header | expected |
+| Xvid, DivX, FFmpeg `mpeg4` (MPEG-4 Part 2) | version string (`XviD…`, `DivX…`, `Lavc…`) | expected; mostly in AVI files |
+| OpenH264 (WebRTC, Firefox) | unknown | to check |
+| commercial broadcast encoders (MainConcept, Elemental, …) | unknown | to check |
+
+### Hardware encoders and devices
+
+Hardware encoders (phones, cameras, GPU encoders such as NVENC and VideoToolbox) generally write no
+settings string. Other landmarks may exist:
+
+| landmark | where it is expected | status |
+|---|---|---|
+| H.264/HEVC headers repeated before every keyframe | IP cameras, dashcams, security recorders (built for streaming) | handled when present; which consumer devices do this is to check |
+| telemetry tracks interleaved with the video (GPMF) | GoPro | expected; extra landmarks for the frame walker |
+| flight/telemetry data track | DJI drones | expected; format to check |
+| vendor boxes before the `mdat` (`uuid`, XMP, profile boxes) | some cameras | to check per vendor |
+| fixed settings per recording mode | all hardware encoders | the basis of the planned device-settings database |
+
+The last row matters most. A hardware encoder has a small number of recording modes, and its headers
+are a fixed function of the mode. Even with no landmark, a decoder-checked search over the few fields
+that vary is small, and one healthy clip per device mode settles it for everyone with that device.

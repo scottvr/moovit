@@ -13,6 +13,9 @@ reconstructs what the reference would have supplied from the broken file itself:
 - frame order
 - timing
 
+[How it works](docs/HOW-IT-WORKS.md) explains what survives in a broken file, how moovit uses it,
+and what no tool can recover.
+
 **Status: early prototype.** H.264 + AAC files from x264 recover frame-exact in testing. See
 [FINDINGS.md](FINDINGS.md) for what works and what doesn't yet, and [ROADMAP.md](ROADMAP.md) for
 the plan: HEVC, phone/camera files, and where machine learning fits.
@@ -22,7 +25,7 @@ the plan: HEVC, phone/camera files, and where machine learning fits.
 Requires Python 3.10+ and `ffmpeg` with libx264 on `PATH`.
 
 ```sh
-git clone <repo-url> moovit && cd moovit
+git clone https://github.com/scottvr/moovit.git && cd moovit
 python3 -m venv .venv && .venv/bin/pip install -e .
 .venv/bin/moovit scan broken.mp4              # diagnose; writes nothing
 .venv/bin/moovit recover broken.mp4 outdir/   # writes outdir/recovered.mp4

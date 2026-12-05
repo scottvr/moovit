@@ -110,9 +110,15 @@ Every failure is reported as such, never as silent garbage.
 - Profile DB: `moovit profile add` extracts {codec config, timescales, interleave pattern, priming,
   padding habits} from healthy clips, keyed by device/app fingerprint (brands, handler names,
   encoder strings). This is the open equivalent of the commercial device databases.
+- **Waypoint survey:** run `moovit scan` over healthy clips from each device and record what it
+  leaves in the stream: repeated SPS/PPS, vendor SEI, telemetry tracks (GoPro GPMF, DJI), vendor
+  boxes before the `mdat`, padding habits. Results go in the device table in
+  [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md). Also check OpenH264 and commercial software
+  encoders for settings strings.
 - QuickTime/MOV specifics (iPhone and camera files are often `.mov`): `wide` boxes, PCM audio, timecode tracks.
 
-**Exit:** files from each device in the corpus recover via their profile alone.
+**Exit:** files from each device in the corpus recover via their profile alone, and each device has
+an entry in the waypoint table.
 
 ## M5 search provider, where ML earns its place
 - Define the SPS/PPS parameter space for non-x264 encoders:
