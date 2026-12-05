@@ -7,10 +7,13 @@ that motivated it.
 ## Architecture (target)
 
 ```
+ user hints ──────────────┐  (--fps, --sample-rate, --size, ...: highest priority, tagged "given")
+                          ▼
                 ┌─────────────── shared pipeline ───────────────┐
  broken file ─► locate mdat ─► segment (V/A tiles) ─► config ─► order+timing ─► write moov ─► report
                                                    │
                          config providers, tried in order of confidence:
+                           0 in-band       SPS/PPS carried in the stream itself
                            1 encoder-sei   x264/x265 options string → SPS/PPS(/VPS)
                            2 reference     healthy file from same source (untrunc-compatible)
                            3 profile       known device settings DB (contributed from healthy clips)
@@ -19,12 +22,27 @@ that motivated it.
 
 - **One tool; the providers are the only part that differs between easy and hard cases.**
   Segmentation, the audio decoder check, ASC detection, POC ordering and the muxer are shared.
-- **Every output carries a recovery report:**
-  - the provider used
-  - what was verified and what was guessed (for example "fps estimated from A/V ratio")
+- **Provenance is per field, not per provider.** One recovery mixes sources: codec config from the
+  x264 options string, fps from the A/V ratio, crop from a size prior, sample rate from the user.
+  Every recovered field carries one of these tags:
+
+  | tag | meaning | example |
+  |---|---|---|
+  | `given` | supplied by the user | `--fps 60` |
+  | `verified` | confirmed by the decoder check | resolution grid (decoded MBs fill whole rows) |
+  | `derived` | read deterministically off the bitstream | `frame_num` width, channel count |
+  | `estimated` | measured but noisy | fps from the A/V frame ratio |
+  | `inferred` | heuristic plus prior | display crop |
+  | `guessed` | default, no evidence | fps of a video-only file |
+
+  User hints are the highest-priority source for the fields they name, not a separate provider. A
+  `--reference` file is simply a source that supplies many fields at once. A hint that contradicts a
+  `verified` field (e.g. a `--size` that will not decode) is reported, not silently obeyed.
+- **Every output carries a recovery report** (human-readable, plus `report.json`):
+  - each field with its value, tag and source
   - how many packets were recovered and how many bytes were unknown
 
-  A user should know whether to trust the result.
+  A user should know whether to trust the result, and which values to supply if it is wrong.
 - **Original bytes are never rewritten.** Output = the original mdat in place + a new moov. An
   optional `--remux` produces a clean copy.
 
