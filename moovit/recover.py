@@ -268,7 +268,8 @@ def choose_parameter_sets(vid, force=False):
         return best[3], best[4], how
 
 
-def main(src, outdir, force=False):
+def main(src, outdir, force=False, fps=None, sample_rate=None):
+    want_fps, want_sr = fps, sample_rate
     os.makedirs(outdir, exist_ok=True)
     raw = open(src, "rb").read()
     buf = memoryview(raw)
@@ -294,7 +295,17 @@ def main(src, outdir, force=False):
         open(os.path.join(outdir, "pps.bin"), "wb").write(pps)
 
     # timing: video AUs per AAC frame => fps for each sample rate the bitstream can't separate
-    if vid and aud:
+    if want_sr:
+        if want_sr not in SR:
+            raise SystemExit(f"--sample-rate must be one of {SR}")
+        sri = SR.index(want_sr)
+    if want_fps:
+        fps, note = want_fps, f"video {want_fps} fps (given)"
+    elif vid and aud and want_sr:
+        fps_est = len(vid) / (len(aud) * 1024 / SR[sri])
+        fps = min(FPS, key=lambda x: abs(x - fps_est) / x)
+        note = f"video {fps} fps (estimated {fps_est:.3f})"
+    elif vid and aud:
         cands = []
         for si in SR_TIES.get(sri, [sri]):
             fps_est = len(vid) / (len(aud) * 1024 / SR[si])
@@ -303,13 +314,16 @@ def main(src, outdir, force=False):
         _, sri, fps, fps_est = min(cands)
         note = f"video {fps} fps (estimated {fps_est:.3f})"
     elif vid:
-        fps, note = 30, "video 30 fps GUESSED (no audio to time against)"
+        fps, note = 30, "video 30 fps GUESSED (no audio to time against; pass --fps)"
     else:
         fps = None
-        if sri in SR_TIES:  # e.g. 44.1k vs 48k share SFB tables; nothing to time against
+        if want_sr:
+            note = "audio-only"
+        elif sri in SR_TIES:  # e.g. 44.1k vs 48k share SFB tables; nothing to time against
             tie = SR_TIES[sri]
             sri = min(tie, key=lambda i: SR[i] not in (44100, 22050, 11025))
-            note = f"audio-only: sample rate {SR[sri]} GUESSED (bitstream cannot separate {[SR[i] for i in tie]})"
+            note = (f"audio-only: sample rate {SR[sri]} GUESSED (bitstream cannot separate "
+                    f"{[SR[i] for i in tie]}; pass --sample-rate)")
         else:
             note = "audio-only"
     ch = 2 if aud and aud[0][0] >> 5 == 1 else 1
@@ -318,6 +332,8 @@ def main(src, outdir, force=False):
     video = None
     if vid:
         fps_num, fps_den = (round(fps * 1001), 1001) if fps != int(fps) else (int(fps) * 1000, 1000)
+        if fps != int(fps) and abs(fps_num / 1001 - fps) > 0.01:  # non-NTSC fractional rate, e.g. 12.5
+            fps_num, fps_den = round(fps * 1000), 1000
         spsd = parse_sps(sps)
         pres = presentation_order([next(n for n in nals(au) if n[0] & 31 in (1, 5)) for au in vid], spsd)
         sync = [i for i, au in enumerate(vid) if any(n[0] & 31 == 5 for n in nals(au))]

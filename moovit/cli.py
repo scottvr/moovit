@@ -52,11 +52,13 @@ def main(argv=None):
     p.add_argument("file")
     p.add_argument("outdir")
     p.add_argument("--force", action="store_true", help="write output even if it does not decode cleanly")
+    p.add_argument("--fps", type=float, help="video frame rate, when known (otherwise estimated or guessed)")
+    p.add_argument("--sample-rate", type=int, help="audio sample rate, when known (e.g. 44100)")
     a = ap.parse_args(argv)
     if a.cmd == "scan":
         sys.exit(scan(a.file))
     from .recover import main as recover
-    recover(a.file, a.outdir, force=a.force)
+    recover(a.file, a.outdir, force=a.force, fps=a.fps, sample_rate=a.sample_rate)
 
 
 if __name__ == "__main__":
