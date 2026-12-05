@@ -95,8 +95,10 @@ Run it: `sh dev/mkcorpus.sh OUT [real.mp4]`, `python dev/score.py file.mp4 0.7`,
 - **`err_detect aggressive`** makes CAVLC report bits left over after the last macroblock.
 
 ## Open work
-- **Memory and disk use.** Recovery reads the whole file into RAM and writes a full copy plus the new
-  moov. Large files want mmap, streaming, and an append-in-place mode (write only the moov).
+- **Disk use.** Recovery now memory-maps the input, keeps only frame offsets and slice headers, and
+  copies in 16 MiB chunks: the one-hour file recovers in 5.3 min. Its peak resident size (2.2 GB)
+  is mostly the mapped file's pages, which the OS can reclaim. The output is still a full copy of
+  the input plus the new moov; a mode that writes only the moov is planned.
 - **Derail recovery.** Random bytes pass the NAL check at about 1 in 44k offsets. Weak calls are now vetted
   by what follows them, and no mislabel appeared in the one-hour test, but a general backtrack on a
   burst of unknown bytes is not implemented.

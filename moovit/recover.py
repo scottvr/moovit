@@ -8,7 +8,7 @@
 5. write a new moov over the original bytes (mp4mux.py)
 6. report every recovered value with how it was obtained (report.py)
 """
-import os, re, struct, subprocess, sys, tempfile
+import mmap, os, re, struct, subprocess, sys, tempfile
 from .segment import find_mdat, segment, AacOracle, detect_asc, asc_bytes
 from .h264 import parse_sps, rewrite_pps_qp, rewrite_sps, frame_num_bits, presentation_order
 from . import mp4mux
@@ -48,6 +48,34 @@ def x264_opts(first_au):
             if m:
                 return dict(kv.split("=", 1) for kv in m.group(1).decode().split() if "=" in kv)
     return None
+
+
+HEADER_BYTES = 64  # enough for every slice-header field up to and including the POC fields
+
+
+def first_slice_header(au):
+    """The start of the first picture slice of an access unit: frame_num and POC live there."""
+    return next(n for n in nals(au) if n[0] & 31 in (1, 5))[:HEADER_BYTES]
+
+
+class Units:
+    """Frames as (offset, size) over the mapped file; bytes are read only when asked for, so a
+    multi-GB recording is never held in memory."""
+
+    def __init__(self, buf, spans):
+        self.buf, self.spans = buf, spans
+
+    def __len__(self):
+        return len(self.spans)
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return [bytes(self.buf[o:o + n]) for o, n in self.spans[i]]
+        o, n = self.spans[i]
+        return bytes(self.buf[o:o + n])
+
+    def __iter__(self):
+        return (self[i] for i in range(len(self)))
 
 
 def x264_core(au):
@@ -265,7 +293,7 @@ def choose_parameter_sets(vid, rep, force=False, size=None):
         if best[0][0]:
             # Old x264 builds chose other frame_num / POC widths. frame_num width is read off the
             # bitstream; POC type and lsb width are searched.
-            slices = [next(n for n in nals(au) if n[0] & 31 in (1, 5)) for au in vid]
+            slices = [first_slice_header(au) for au in vid]
             fn = frame_num_bits(slices, parse_sps(base[0])["sep_colour"])
             print(f"modern x264 headers fail ({best[0][0]} decoder complaints); frame_num width "
                   f"from bitstream: {fn}; searching POC fields")
@@ -341,7 +369,8 @@ def main(src, outdir, force=False, fps=None, sample_rate=None, size=None):
     want_fps, want_sr = fps, sample_rate
     rep = Report(src)
     os.makedirs(outdir, exist_ok=True)
-    raw = open(src, "rb").read()
+    fh = open(src, "rb")
+    raw = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
     buf = memoryview(raw)
     s, e = find_mdat(buf)
     if bytes(buf[s - 4:s]) != b"mdat":
@@ -351,8 +380,8 @@ def main(src, outdir, force=False, fps=None, sample_rate=None, size=None):
     # a unit with no picture slice is not a frame (e.g. SPS/PPS whose keyframe was cut off)
     V = [(o, n) for k, o, n in tiles if k == "V" and any(x[0] & 31 in (1, 5) for x in nals(bytes(buf[o:o + n])))]
     A = [(o, n) for k, o, n in tiles if k == "A"]
-    vid = [bytes(buf[o:o + n]) for o, n in V]
-    aud = [bytes(buf[o:o + n]) for o, n in A]
+    vid = Units(buf, V)
+    aud = Units(buf, A)
     unk = sum(n for k, o, n in tiles if k == "?")
     print(f"tiles: {len(vid)} video AUs, {len(aud)} audio frames, {unk} unknown bytes; "
           f"asc sri={sri} ({tiled}/{nreg} probe gaps tiled)")
@@ -446,8 +475,9 @@ def main(src, outdir, force=False, fps=None, sample_rate=None, size=None):
         if vui and not want_fps:
             fps_num, fps_den = vui
         spsd = parse_sps(sps)
-        pres = presentation_order([next(n for n in nals(au) if n[0] & 31 in (1, 5)) for au in vid], spsd)
-        sync = [i for i, au in enumerate(vid) if any(n[0] & 31 == 5 for n in nals(au))]
+        heads = [first_slice_header(au) for au in vid]  # one pass over the frames, headers only
+        pres = presentation_order(heads, spsd)
+        sync = [i for i, h in enumerate(heads) if h[0] & 31 == 5]
         rep.field("video.frame_order", "from POC", "derived", "picture order counts in slice headers")
         video = dict(sps=sps, pps=pps, w=spsd["width"], h=spsd["height"], fps_num=fps_num,
                      fps_den=fps_den, offsets=[o for o, _ in V], sizes=[n for _, n in V],

@@ -4,7 +4,7 @@ This explains, in plain terms, what is left in a broken MP4, how moovit uses it,
 are. None of the individual facts are secret: they come from the published H.264, HEVC, AAC and MP4
 specifications and from how common encoders behave. They are collected here so anyone can judge what
 recovery is possible, whichever tool they use. Test evidence for the claims is in
-[FINDINGS.md](../FINDINGS.md).
+[FINDINGS.md](../FINDINGS.md); the exact procedures are specified in [METHODS.md](METHODS.md).
 
 ## 1. What a "broken MP4" is
 

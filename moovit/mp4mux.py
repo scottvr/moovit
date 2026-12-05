@@ -3,6 +3,8 @@ broken file's mdat. Output = original bytes (up to the last whole sample) + patc
 import struct
 
 
+CHUNK = 16 << 20
+
 def box(t, *parts):
     body = b"".join(parts)
     return struct.pack(">I4s", 8 + len(body), t) + body
@@ -103,7 +105,8 @@ def write(path, src_bytes, mdat_hdr_off, end, video, audio):
                 b"\0" * 10, MATRIX, b"\0" * 24, struct.pack(">I", len(traks) + 1))
     moov = box(b"moov", mvhd, *traks)
     with open(path, "wb") as f:
-        f.write(src_bytes[:end])
+        for i in range(0, end, CHUNK):  # chunked: src may be a multi-GB mapped file
+            f.write(src_bytes[i:min(i + CHUNK, end)])
         # neutralize any stale moov ahead of the mdat (faststart files, interrupted rewrites):
         # players read the first moov they find, and the old one points at samples that are gone
         i = 0

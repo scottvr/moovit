@@ -14,7 +14,8 @@ moovit reconstructs what the reference would have supplied from the broken file 
 - timing
 
 [How it works](docs/HOW-IT-WORKS.md) explains what survives in a broken file, how moovit uses it,
-and what no tool can recover. [Related work](docs/RELATED-WORK.md) surveys other tools and research.
+and what no tool can recover. [Methods](docs/METHODS.md) is the
+exact specification of each step. [Related work](docs/RELATED-WORK.md) surveys other tools and research.
 
 **Status: early prototype.** H.264 + AAC files from x264 recover frame-exact in testing. See
 [FINDINGS.md](FINDINGS.md) for what works and what doesn't yet, and [ROADMAP.md](ROADMAP.md) for
