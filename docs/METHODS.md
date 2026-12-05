@@ -352,7 +352,7 @@ from the SPS, chroma format and bit depths from the SPS, `lengthSizeMinusOne` 3,
 for VPS, SPS and PPS with `array_completeness` 1.
 
 *Code:* `segment.detect_video_codec`, `segment.Codec`, `hevc.py`, `hevc_search.py`,
-`recover.choose_hevc`, `mp4mux.hvc1`. *First published:* M3-HEVC-COMMIT.
+`recover.choose_hevc`, `mp4mux.hvc1`. *First published:* 12cb8fd.
 
 ## G. Test methods
 
