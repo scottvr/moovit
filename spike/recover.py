@@ -10,7 +10,7 @@
 import os, re, struct, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(__file__))
 from segment import find_mdat, segment, AacOracle, detect_asc, asc_bytes
-from h264 import parse_sps, rewrite_pps_qp, presentation_order
+from h264 import parse_sps, rewrite_pps_qp, rewrite_sps, frame_num_bits, presentation_order
 import mp4mux
 
 RES = [(w, h) for w, h in [
@@ -92,7 +92,76 @@ def adts(frame, aot, sri, ch):
     return h.to_bytes(7, "big") + frame
 
 
-def main(src, outdir):
+def grid(w, h):
+    return (w + 15) // 16, (h + 15) // 16
+
+
+def choose_parameter_sets(vid, force=False):
+    """Returns (sps, pps, description). Order: in-band sets > x264-SEI regeneration with a
+    modern x264 > the same with frame_num/POC widths fixed for old x264 builds. Refuses rather
+    than returning sets that do not decode cleanly."""
+    body = annexb([n for au in vid[:8] for n in nals(au)])
+    inband = {t: n for au in vid[:8] for n in nals(au) for t in (7, 8) if n[0] & 31 == t}
+    with tempfile.TemporaryDirectory() as tmp:
+        if 7 in inband and 8 in inband:
+            err = decode_errors(annexb([inband[7], inband[8]]) + body, tmp)
+            if err == 0:
+                return inband[7], inband[8], "in-band SPS/PPS found in the stream"
+        opts = x264_opts(vid[0])
+        if not opts:
+            raise SystemExit("no in-band parameter sets and no x264 SEI: needs a reference, a "
+                             "profile, or the (unimplemented) parameter search")
+        params = x264_params(opts)
+        rc = opts.get("rc", "crf")
+        init_qp = int(float(opts["qp"])) if rc == "cqp" else int(float(opts["crf"])) if rc == "crf" else 26
+        print("x264-params:", params, "| pic_init_qp", init_qp)
+        dummies, seen = [], set()
+        for w, h in RES:
+            if grid(w, h) in seen:
+                continue
+            seen.add(grid(w, h))
+            sp = sps_pps_for(params, w, h, tmp)
+            if sp:
+                dummies.append((w, h, sp[0], rewrite_pps_qp(sp[1], init_qp)))
+
+        def search(fix):
+            best = None
+            for w, h, sps, pps in dummies:
+                sps = fix(sps)
+                err = decode_errors(annexb([sps, pps]) + body, tmp)
+                # too-tall grids conceal (caught); too-short ones end the slice early *silently*
+                # (CABAC stops at the last MB row), so prefer the largest error-free grid.
+                key = (err, -grid(w, h)[0] * grid(w, h)[1])
+                if best is None or key < best[0]:
+                    best = (key, w, h, sps, pps)
+            return best
+
+        best = search(lambda sps: sps)
+        how = f"regenerated from x264 SEI with local x264, {best[1]}x{best[2]}"
+        if best[0][0]:
+            # Old x264 builds chose other frame_num / POC widths. frame_num width is read off the
+            # bitstream; POC type and lsb width are searched.
+            slices = [next(n for n in nals(au) if n[0] & 31 in (1, 5)) for au in vid]
+            fn = frame_num_bits(slices, parse_sps(dummies[0][2])["sep_colour"])
+            print(f"modern x264 headers fail ({best[0][0]} decoder complaints); frame_num width "
+                  f"from bitstream: {fn}; searching POC fields")
+            for poc_type, lp in [(2, None)] + [(0, m) for m in range(4, 17)]:
+                if fn is None:
+                    break
+                cand = search(lambda sps: rewrite_sps(sps, fn, poc_type, lp))
+                if cand[0][0] == 0:
+                    best = cand
+                    how = (f"regenerated from x264 SEI, old-x264 field widths "
+                           f"(frame_num {fn} bits, poc_type {poc_type}"
+                           + (f", poc lsb {lp} bits" if lp else "") + f"), {cand[1]}x{cand[2]}")
+                    break
+        if best[0][0] and not force:
+            raise SystemExit(f"REFUSING: best candidate still has {best[0][0]} decoder complaints; "
+                             "output would be garbage (pass --force to write it anyway)")
+        return best[3], best[4], how
+
+
+def main(src, outdir, force=False):
     os.makedirs(outdir, exist_ok=True)
     raw = open(src, "rb").read()
     buf = memoryview(raw)
@@ -109,32 +178,8 @@ def main(src, outdir):
     print(f"tiles: {len(vid)} video AUs, {len(aud)} audio frames, {unk} unknown bytes; "
           f"asc sri={sri} ({tiled}/{nreg} probe gaps tiled)")
 
-    opts = x264_opts(vid[0])
-    if not opts:
-        raise SystemExit("no x264 SEI: parameter brute force not implemented in spike")
-    params = x264_params(opts)
-    rc = opts.get("rc", "crf")
-    init_qp = int(float(opts["qp"])) if rc == "cqp" else int(float(opts["crf"])) if rc == "crf" else 26
-    print("x264-params:", params, "| pic_init_qp", init_qp)
-    body = annexb([n for au in vid[:6] for n in nals(au)])
-    with tempfile.TemporaryDirectory() as tmp:
-        best, seen = None, set()
-        for w, h in RES:
-            if ((w + 15) // 16, (h + 15) // 16) in seen:
-                continue
-            seen.add(((w + 15) // 16, (h + 15) // 16))
-            sp = sps_pps_for(params, w, h, tmp)
-            if not sp:
-                continue
-            sp = (sp[0], rewrite_pps_qp(sp[1], init_qp))
-            err = decode_errors(annexb(sp) + body, tmp)
-            # too-tall grids conceal (caught); too-short ones end the slice early *silently*
-            # (CABAC stops at the last MB row), so prefer the largest error-free grid.
-            key = (err, -(((w + 15) // 16) * ((h + 15) // 16)))
-            if best is None or key < best[0]:
-                best = (key, w, h, sp)
-    (err, _), w, h, (sps, pps) = best
-    print(f"resolution {w}x{h} (decode errors on first AUs: {err})")
+    sps, pps, how = choose_parameter_sets(vid, force)
+    print("parameter sets:", how)
     open(os.path.join(outdir, "sps.bin"), "wb").write(sps)
     open(os.path.join(outdir, "pps.bin"), "wb").write(pps)
 
@@ -165,4 +210,5 @@ def main(src, outdir):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    args = [a for a in sys.argv[1:] if a != "--force"]
+    main(args[0], args[1], force="--force" in sys.argv)

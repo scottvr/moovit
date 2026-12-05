@@ -77,6 +77,67 @@ def parse_sps(nal):
     return s
 
 
+def _stop_bit(r):
+    total = len(r) * 8
+    while total and not (r[(total - 1) >> 3] >> (7 - ((total - 1) & 7))) & 1:
+        total -= 1
+    return total - 1
+
+
+def rewrite_sps(nal, log2_fn, poc_type, log2_poc=None):
+    """Re-serialize an SPS with different frame_num / POC field widths; everything after the POC
+    fields (refs, size, cropping, VUI) is copied bit for bit."""
+    r = unescape(nal[1:])
+    bs, w = Bits(r), BitW()
+    profile = bs.u(8)
+    w.u(8, profile); w.u(16, bs.u(16)); w.ue(bs.ue())
+    if profile in HIGH:
+        cf = bs.ue(); w.ue(cf)
+        if cf == 3:
+            w.u(1, bs.u(1))
+        w.ue(bs.ue()); w.ue(bs.ue()); w.u(1, bs.u(1))
+        if bs.u(1):
+            raise NotImplementedError("SPS scaling matrices")
+        w.u(1, 0)
+    bs.ue()
+    w.ue(log2_fn - 4)
+    old = bs.ue()
+    if old == 0:
+        bs.ue()
+    elif old == 1:
+        raise NotImplementedError("poc_type 1")
+    w.ue(poc_type)
+    if poc_type == 0:
+        w.ue(log2_poc - 4)
+    stop = _stop_bit(r)
+    while bs.i < stop:
+        w.u(1, bs.u(1))
+    return nal[:1] + escape(w.rbsp())
+
+
+def frame_num_bits(slices, sep_colour=0):
+    """Width of frame_num, read straight off the bitstream: the first reference picture after the
+    first IDR has frame_num == 1, so the field is 0...01 and its length is the run of zeros + 1."""
+    seen_idr = False
+    for nal in slices:
+        t, ref = nal[0] & 31, nal[0] >> 5
+        if t == 5:
+            seen_idr = True
+            continue
+        if seen_idr and t == 1 and ref:
+            bs = Bits(unescape(nal[1:40]))
+            bs.ue(); bs.ue(); bs.ue()
+            if sep_colour:
+                bs.u(2)
+            z = 0
+            while bs.u(1) == 0:
+                z += 1
+                if z > 16:
+                    return None
+            return z + 1
+    return None
+
+
 def rewrite_pps_qp(nal, init_qp):
     """Re-serialize a PPS with a different pic_init_qp (x264 sets it from crf/qp)."""
     r = unescape(nal[1:])
