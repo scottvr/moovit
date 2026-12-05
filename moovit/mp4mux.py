@@ -77,25 +77,26 @@ def mp4a(asc, ch, sr):
 
 
 def write(path, src_bytes, mdat_hdr_off, end, video, audio):
-    """video: dict(sps, pps, w, h, fps_num, fps_den, offsets, sizes, pres, sync)
+    """video: dict(sps, pps, w, h, fps_num, fps_den, offsets, sizes, pres, sync) or None
        audio: dict(asc, ch, sr, offsets, sizes) or None"""
-    traks, movie_ts = [], 1000
-    v = video
-    n = len(v["sizes"])
-    delay = max(i - p for i, p in enumerate(v["pres"])) if n else 0
-    ctts = [(p - i + delay) * v["fps_den"] for i, p in enumerate(v["pres"])]
-    vdur = n * v["fps_den"]
-    mdur = vdur * movie_ts // v["fps_num"]
-    st = stbl(avc1(v["sps"], v["pps"], v["w"], v["h"]), v["sizes"], v["offsets"],
-              [v["fps_den"]] * n, ctts, v["sync"])
-    traks.append(trak(1, "vide", v["fps_num"], vdur + delay * v["fps_den"], mdur, st, v["w"], v["h"],
-                      media_time=delay * v["fps_den"]))
+    traks, movie_ts, mdur = [], 1000, 0
+    if video and video["sizes"]:
+        v = video
+        n = len(v["sizes"])
+        delay = max(i - p for i, p in enumerate(v["pres"]))
+        ctts = [(p - i + delay) * v["fps_den"] for i, p in enumerate(v["pres"])]
+        vdur = n * v["fps_den"]
+        mdur = vdur * movie_ts // v["fps_num"]
+        st = stbl(avc1(v["sps"], v["pps"], v["w"], v["h"]), v["sizes"], v["offsets"],
+                  [v["fps_den"]] * n, ctts, v["sync"])
+        traks.append(trak(1, "vide", v["fps_num"], vdur + delay * v["fps_den"], mdur, st, v["w"], v["h"],
+                          media_time=delay * v["fps_den"]))
     if audio and audio["sizes"]:
         a = audio
         adur = len(a["sizes"]) * 1024
         st = stbl(mp4a(a["asc"], a["ch"], a["sr"]), a["sizes"], a["offsets"], [1024] * len(a["sizes"]))
         prime = a.get("priming", 1024)  # AAC encoder delay; ffmpeg-aac 1024, fdk 2048 (unknowable blind)
-        traks.append(trak(2, "soun", a["sr"], adur, (adur - prime) * movie_ts // a["sr"], st,
+        traks.append(trak(len(traks) + 1, "soun", a["sr"], adur, (adur - prime) * movie_ts // a["sr"], st,
                           media_time=prime))
         mdur = max(mdur, adur * movie_ts // a["sr"])
     mvhd = full(b"mvhd", 0, 0, struct.pack(">IIII", 0, 0, movie_ts, mdur), struct.pack(">IH", 0x10000, 0x100),

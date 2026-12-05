@@ -231,7 +231,10 @@ def choose_parameter_sets(vid, force=False):
             fn = frame_num_bits(slices, parse_sps(base[0])["sep_colour"])
             print(f"modern x264 headers fail ({best[0][0]} decoder complaints); frame_num width "
                   f"from bitstream: {fn}; searching POC fields")
-            for poc_type, lp in [(2, None)] + [(0, m) for m in range(4, 17)]:
+            # likeliest first: old x264 used poc lsb width = frame_num width + 1
+            order = [(0, fn + 1), (2, None), (0, fn), (0, fn + 2)] if fn else []
+            order += [(0, m) for m in range(4, 17) if (0, m) not in order]
+            for poc_type, lp in order:
                 if fn is None:
                     break
                 cand = search(lambda sps: rewrite_sps(sps, fn, poc_type, lp))
@@ -282,32 +285,48 @@ def main(src, outdir, force=False):
     print(f"tiles: {len(vid)} video AUs, {len(aud)} audio frames, {unk} unknown bytes; "
           f"asc sri={sri} ({tiled}/{nreg} probe gaps tiled)")
 
-    sps, pps, how = choose_parameter_sets(vid, force)
-    print("parameter sets:", how)
-    open(os.path.join(outdir, "sps.bin"), "wb").write(sps)
-    open(os.path.join(outdir, "pps.bin"), "wb").write(pps)
+    if not vid and not aud:
+        raise SystemExit("nothing recognizable: no H.264 access units and no AAC frames")
+    if vid:
+        sps, pps, how = choose_parameter_sets(vid, force)
+        print("parameter sets:", how)
+        open(os.path.join(outdir, "sps.bin"), "wb").write(sps)
+        open(os.path.join(outdir, "pps.bin"), "wb").write(pps)
 
     # timing: video AUs per AAC frame => fps for each sample rate the bitstream can't separate
-    cands = []
-    for si in SR_TIES.get(sri, [sri]):
-        fps_est = len(vid) / (len(aud) * 1024 / SR[si]) if aud else 30
-        f = min(FPS, key=lambda x: abs(x - fps_est) / x)
-        cands.append((abs(f - fps_est) / f, si, f, fps_est))
-    _, sri, fps, fps_est = min(cands)
+    if vid and aud:
+        cands = []
+        for si in SR_TIES.get(sri, [sri]):
+            fps_est = len(vid) / (len(aud) * 1024 / SR[si])
+            f = min(FPS, key=lambda x: abs(x - fps_est) / x)
+            cands.append((abs(f - fps_est) / f, si, f, fps_est))
+        _, sri, fps, fps_est = min(cands)
+        note = f"video {fps} fps (estimated {fps_est:.3f})"
+    elif vid:
+        fps, note = 30, "video 30 fps GUESSED (no audio to time against)"
+    else:
+        fps = None
+        if sri in SR_TIES:  # e.g. 44.1k vs 48k share SFB tables; nothing to time against
+            tie = SR_TIES[sri]
+            sri = min(tie, key=lambda i: SR[i] not in (44100, 22050, 11025))
+            note = f"audio-only: sample rate {SR[sri]} GUESSED (bitstream cannot separate {[SR[i] for i in tie]})"
+        else:
+            note = "audio-only"
     ch = 2 if aud and aud[0][0] >> 5 == 1 else 1
-    print(f"audio {SR[sri]} Hz, {ch} ch; video {fps} fps (estimated {fps_est:.3f})"
-          + ("" if aud else "  [no audio: fps is a guess]"))
-    fps_num, fps_den = (round(fps * 1001), 1001) if fps != int(fps) else (int(fps) * 1000, 1000)
+    print(f"audio {SR[sri]} Hz, {ch} ch; {note}" if aud else note)
 
-    spsd = parse_sps(sps)
-    pres = presentation_order([next(n for n in nals(au) if n[0] & 31 in (1, 5)) for au in vid], spsd)
-    sync = [i for i, au in enumerate(vid) if any(n[0] & 31 == 5 for n in nals(au))]
+    video = None
+    if vid:
+        fps_num, fps_den = (round(fps * 1001), 1001) if fps != int(fps) else (int(fps) * 1000, 1000)
+        spsd = parse_sps(sps)
+        pres = presentation_order([next(n for n in nals(au) if n[0] & 31 in (1, 5)) for au in vid], spsd)
+        sync = [i for i, au in enumerate(vid) if any(n[0] & 31 == 5 for n in nals(au))]
+        video = dict(sps=sps, pps=pps, w=spsd["width"], h=spsd["height"], fps_num=fps_num,
+                     fps_den=fps_den, offsets=[o for o, _ in V], sizes=[n for _, n in V],
+                     pres=pres, sync=sync)
     out = os.path.join(outdir, "recovered.mp4")
     last = max(o + n for o, n in V + A)
-    mp4mux.write(out, raw, s - 8, last,
-                 dict(sps=sps, pps=pps, w=spsd["width"], h=spsd["height"], fps_num=fps_num,
-                      fps_den=fps_den, offsets=[o for o, _ in V], sizes=[n for _, n in V],
-                      pres=pres, sync=sync),
+    mp4mux.write(out, raw, s - 8, last, video,
                  dict(asc=asc_bytes(sri, ch), ch=ch, sr=SR[sri], offsets=[o for o, _ in A],
                       sizes=[n for _, n in A]))
-    print("wrote", out, f"({spsd['width']}x{spsd['height']}, {len(sync)} keyframes)")
+    print("wrote", out, f"({video['w']}x{video['h']}, {len(video['sync'])} keyframes)" if video else "(audio only)")

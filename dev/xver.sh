@@ -1,5 +1,7 @@
 #!/bin/sh
 # xver.sh X264_BIN_DIR WORK: cross-version test. Encode a small grid with each historical x264 CLI,
+# NOTE: remuxing raw .264 with genpts drops B-frame reordering (pts == dts), so timing comparisons
+# on these files are meaningless; frame-content comparisons are valid.
 # mux non-faststart MP4 with AAC (in-band SPS/PPS stripped, as with ffmpeg+libx264 output), crash at 60%, recover blind, compare frames and SPS/PPS bytes.
 B=$1; W=$2; D=$(cd "$(dirname "$0")" && pwd); mkdir -p "$W"
 [ -f "$W/src.y4m" ] || ffmpeg -v error -f lavfi -i "mandelbrot=s=640x360:r=30,noise=alls=10:allf=t,format=yuv420p" -t 8 "$W/src.y4m"

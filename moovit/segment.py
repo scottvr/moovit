@@ -215,16 +215,58 @@ def segment(buf, start, end, oracle):
                 pos = e
                 continue
         L = oracle.frame_len(buf, pos, end)
-        if L is not None:
+        if L is not None and (L >= 16 and buf[pos] != 0 or plausible_next(buf, pos + L, end, oracle)):
             yield "A", pos, L
             pos += L
             continue
-        # resync: skip to next plausible AU start
-        q = pos + 1
-        while q < end and not au_start(buf, q, end):
-            q += 1
+        q = skip_padding(buf, pos, end, oracle)
+        if q is None:
+            # generic resync: skip to the next plausible AU start
+            q = pos + 1
+            while q < end and not au_start(buf, q, end):
+                q += 1
         yield "?", pos, q - pos
         pos = q
+
+
+PAD_BOXES = (b"free", b"skip", b"wide")
+
+
+def plausible_next(buf, e, end, oracle):
+    """Something believable starts at e: end of data, padding, a video AU or an audio frame.
+    Used to vet weak calls (tiny AAC frames, zero-led frames, back-offs after zero runs)."""
+    return (e >= end or buf[e] == 0 or bytes(buf[e + 4:e + 8]) in PAD_BOXES
+            or au_start(buf, e, end) or oracle.frame_len(buf, e, end) is not None)
+
+
+def skip_padding(buf, pos, end, oracle):
+    """Padding seen inside camera/muxer mdats: zero fill and free/skip/wide boxes. Returns the
+    offset where real data resumes, or None if pos is not padding."""
+    if pos + 8 <= end and bytes(buf[pos + 4:pos + 8]) in PAD_BOXES:
+        n = struct.unpack_from(">I", buf, pos)[0]
+        if 8 <= n <= end - pos:
+            return pos + n
+    if buf[pos] != 0:
+        return None
+    q = pos
+    while q < end and buf[q] == 0:
+        q += 1
+    if q >= end:
+        return end
+    # an AVCC length prefix starts with zero bytes: the next AU may begin up to 3 bytes back.
+    # Several back-offs can parse (00 00 00 03|28.. looks like a 3-byte PPS); keep the one whose
+    # access unit ends where something plausible starts.
+    for back in (3, 2, 1):
+        b = q - back
+        if b > pos and au_start(buf, b, end):
+            e = take_au(buf, b, end)
+            if e > b and plausible_next(buf, e, end, oracle):
+                return b
+    # mono AAC (SCE, low global gain) can itself start with a 0x00 byte
+    for start in (q - 1, q) if q - 1 > pos else (q,):
+        if oracle.frame_len(buf, start, end) is not None:
+            return start
+    return None
 
 
 if __name__ == "__main__":
