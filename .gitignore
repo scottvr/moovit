@@ -11,3 +11,4 @@ tools/colab/remote/launch_common.py
 *.egg-info/
 build/
 work/
+NOTES-LOCAL.md

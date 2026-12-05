@@ -126,6 +126,11 @@ and `hvc1`/`hvcC` output.
   keyframe that libde265 accepted at some odd size (e.g. 5584x768); the following P/B frames then
   failed. Both the filter and the 12-frame confirmation stay.
 
+- **All three x265 corpus files** (cut at 60% where whole): `infernobulb.mp4` (720x1280) frame-exact
+  fully blind; `bulbous-inferno.mp4` (658x606) coded size and width right blind, but the 2-pixel
+  height crop is below the 3-line evidence threshold (608 inferred, flagged `<- check`), frame-exact
+  with `--size 658x606`; `synthetic_crash.mp4` as above.
+
 Not yet: x265 settings SEI when it *is* in the stream (raw x265 CLI output); 10-bit; non-x265 HEVC
 (phones), which is M4/M5 territory.
 

@@ -100,6 +100,8 @@ Every failure is reported as such, never as silent garbage.
 ## M3 HEVC / x265
 - ~~HEVC NAL walk (2-byte NAL header), POC and ordering.~~ Done.
 - ~~First real test: `corpus/synthetic_crash.mp4`.~~ Done: blind, frame-exact with `--size`.
+- Exit met: all three x265 corpus files frame-exact (two need `--size`, because their display crop
+  is not visible in the pixels; the report flags it).
 - ~~hvcC regeneration~~ done via x265 preset defaults (FFmpeg-made MP4s carry no settings SEI in
   the stream); still to do: the in-stream x265 SEI path, 10-bit, the other two x265 corpus files.
 
