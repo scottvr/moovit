@@ -74,26 +74,34 @@ def nal_at(buf, pos, end, max_len=8 << 20):
     return t, n, first_mb
 
 
-def au_start(buf, pos, end):
-    r = nal_at(buf, pos, end)
-    return r is not None and (r[0] not in VCL or r[2] == 0)
+class Codec:
+    """What the frame walker needs to know about a video codec's length-prefixed NAL units."""
+
+    def __init__(self, name, nal_at, starts_au, vcl):
+        self.name, self.nal_at, self.starts_au, self.vcl = name, nal_at, starts_au, vcl
 
 
-def take_au(buf, pos, end):
+H264 = Codec("h264", nal_at, lambda t, first_mb: t not in VCL or first_mb == 0, VCL)
+
+
+def au_start(buf, pos, end, vc=H264):
+    r = vc.nal_at(buf, pos, end)
+    return r is not None and vc.starts_au(r[0], r[2])
+
+
+def take_au(buf, pos, end, vc=H264):
     """Consume one access unit starting at pos. Returns end offset."""
     seen_vcl = False
     while True:
-        r = nal_at(buf, pos, end)
+        r = vc.nal_at(buf, pos, end)
         if r is None:
             return pos
-        t, n, fmb = r
-        if seen_vcl and (t not in VCL or fmb == 0):
+        t, n, first = r
+        if seen_vcl and vc.starts_au(t, first):
             return pos  # next AU begins
-        if t in VCL:
+        if t in vc.vcl:
             seen_vcl = True
         pos += 4 + n
-        if not seen_vcl:
-            continue
 
 
 def asc_bytes(sri, ch, aot=2):
@@ -101,7 +109,8 @@ def asc_bytes(sri, ch, aot=2):
 
 
 class AacOracle:
-    def __init__(self, sri=4, ch=2):
+    def __init__(self, sri=4, ch=2, vc=H264):
+        self.vc = vc
         self.c = av.CodecContext.create("aac", "r")
         self.c.extradata = asc_bytes(sri, ch)
         self.c.open()
@@ -119,7 +128,7 @@ class AacOracle:
         hi = min(hi, limit - pos)
         # 1) cheapest, and covers narrow windows: does the frame end exactly at the next video AU?
         q = pos + lo
-        while q < pos + hi and not au_start(buf, q, limit):
+        while q < pos + hi and not au_start(buf, q, limit, self.vc):
             q += 1
         if q < pos + hi and self.clean(bytes(buf[pos:q])) and not self.clean(bytes(buf[pos:q - 1])):
             return q - pos
@@ -147,17 +156,17 @@ class AacOracle:
         return lo
 
 
-def audio_regions(buf, start, end, want=40):
+def audio_regions(buf, start, end, want=40, vc=H264):
     """Video-only walk: the non-video gaps between access units, before any audio config is known."""
     regs, pos, end = [], start, min(end, len(buf))
     while pos < end and len(regs) < want:
-        if au_start(buf, pos, end):
-            e = take_au(buf, pos, end)
+        if au_start(buf, pos, end, vc):
+            e = take_au(buf, pos, end, vc)
             if e > pos:
                 pos = e
                 continue
         q = pos + 1
-        while q < end and not au_start(buf, q, end):
+        while q < end and not au_start(buf, q, end, vc):
             q += 1
         if q < end:
             regs.append((pos, q))
@@ -165,14 +174,35 @@ def audio_regions(buf, start, end, want=40):
     return regs
 
 
-def detect_asc(buf, start, end):
+def detect_video_codec(buf, start, end, codecs, window=256 << 10):
+    """The codec under which the first `window` bytes of the mdat parse into the most access units.
+    Counting units, not bytes: one spurious huge length prefix can swallow a whole window."""
+    end = min(end, len(buf), start + window)
+    best = None
+    for vc in codecs:
+        pos, count, hops = start, 0, 0
+        while pos < end and hops < 65536:
+            if au_start(buf, pos, end, vc):
+                e = take_au(buf, pos, end, vc)
+                if e > pos:
+                    count += 1
+                    pos = e
+                    continue
+            pos += 1
+            hops += 1
+        if best is None or count > best[0]:
+            best = (count, vc)
+    return best[1] if best[0] else None
+
+
+def detect_asc(buf, start, end, vc=H264):
     """Pick the AudioSpecificConfig that exactly tiles the most audio gaps. Configs sharing SFB
     tables (44.1k/48k, ...) tie here; the A/V timing ratio has to break that tie."""
-    regs = audio_regions(buf, start, end)
+    regs = audio_regions(buf, start, end, vc=vc)
     best = None
     for sri in range(3, 12):
         for ch in (1, 2):
-            o = AacOracle(sri, ch)
+            o = AacOracle(sri, ch, vc)
             tiled = 0
             for a, b in regs:
                 p = a
@@ -208,8 +238,8 @@ def segment(buf, start, end, oracle):
     end = min(end, len(buf))
     pos = start
     while pos < end:
-        if au_start(buf, pos, end):
-            e = take_au(buf, pos, end)
+        if au_start(buf, pos, end, oracle.vc):
+            e = take_au(buf, pos, end, oracle.vc)
             if e > pos:
                 yield "V", pos, e - pos
                 pos = e
@@ -223,7 +253,7 @@ def segment(buf, start, end, oracle):
         if q is None:
             # generic resync: skip to the next plausible AU start
             q = pos + 1
-            while q < end and not au_start(buf, q, end):
+            while q < end and not au_start(buf, q, end, oracle.vc):
                 q += 1
         yield "?", pos, q - pos
         pos = q
@@ -236,7 +266,7 @@ def plausible_next(buf, e, end, oracle):
     """Something believable starts at e: end of data, padding, a video AU or an audio frame.
     Used to vet weak calls (tiny AAC frames, zero-led frames, back-offs after zero runs)."""
     return (e >= end or buf[e] == 0 or bytes(buf[e + 4:e + 8]) in PAD_BOXES
-            or au_start(buf, e, end) or oracle.frame_len(buf, e, end) is not None)
+            or au_start(buf, e, end, oracle.vc) or oracle.frame_len(buf, e, end) is not None)
 
 
 def skip_padding(buf, pos, end, oracle):
@@ -258,8 +288,8 @@ def skip_padding(buf, pos, end, oracle):
     # access unit ends where something plausible starts.
     for back in (3, 2, 1):
         b = q - back
-        if b > pos and au_start(buf, b, end):
-            e = take_au(buf, b, end)
+        if b > pos and au_start(buf, b, end, oracle.vc):
+            e = take_au(buf, b, end, oracle.vc)
             if e > b and plausible_next(buf, e, end, oracle):
                 return b
     # mono AAC (SCE, low global gain) can itself start with a 0x00 byte

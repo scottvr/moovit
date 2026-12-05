@@ -13,6 +13,8 @@ from .segment import find_mdat, segment, AacOracle, detect_asc, asc_bytes
 from .h264 import parse_sps, rewrite_pps_qp, rewrite_sps, frame_num_bits, presentation_order
 from . import mp4mux
 from .report import Report
+from . import hevc, hevc_search
+from .segment import H264, detect_video_codec
 
 RES = [(w, h) for w, h in [
     (1920, 1080), (1280, 720), (854, 480), (848, 480), (640, 480), (640, 360), (720, 480),
@@ -151,7 +153,7 @@ def grid(w, h):
 COMMON_SIZES = {r for r in RES if r != (1920, 1088)}
 
 
-def infer_crop(sps, pps, body, w, h, tmp, frames=4):
+def infer_crop(sps, pps, body, w, h, tmp, frames=4, params=None, fmt="h264", maxpad=15):
     """x264 pads a picture up to the MB grid by repeating the last real row/column, so the
     padding shows up as a trailing run of (near-)identical rows/columns. Returns (crop_w, crop_h),
     each < 16: the largest crops consistent with the pixels, plus whether each run is saturated.
@@ -159,14 +161,14 @@ def infer_crop(sps, pps, body, w, h, tmp, frames=4):
     picture plus padding. A run that fills the whole last MB (e.g. a black background reaching the
     edge) says nothing about where the picture ends."""
     import numpy as np
-    path = os.path.join(tmp, "crop.h264")
-    open(path, "wb").write(annexb([sps, pps]) + body)
-    r = subprocess.run(["ffmpeg", "-v", "error", "-f", "h264", "-i", path, "-frames:v", str(frames),
+    path = os.path.join(tmp, "crop." + fmt)
+    open(path, "wb").write(annexb(params or [sps, pps]) + body)
+    r = subprocess.run(["ffmpeg", "-v", "error", "-f", fmt, "-i", path, "-frames:v", str(frames),
                         "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True)
     y = np.frombuffer(r.stdout, np.uint8)
     n = len(y) // (w * h)
     if n == 0:
-        return 0, 0
+        return 0, 0, False, False
     y = y[:n * w * h].reshape(n, h, w).astype(np.int16)
     row = np.abs(np.diff(y, axis=1)).mean(axis=(0, 2))   # row i+1 vs row i
     col = np.abs(np.diff(y, axis=2)).mean(axis=(0, 1))
@@ -176,13 +178,13 @@ def infer_crop(sps, pps, body, w, h, tmp, frames=4):
         # row only by coding noise. Identical block = run of ~zero diffs + 1 (it may include the
         # last real row); 4:2:0 crops come in steps of 2, so round down to even.
         k = 0
-        while k < 15 and d[len(d) - 1 - k] <= 0.5:
+        while k < maxpad and d[len(d) - 1 - k] <= 0.5:
             k += 1
         # a run of 1-2 identical lines happens naturally; below 4 px it is not evidence
-        return min(k + 1, 15) // 2 * 2 if k >= 3 else 0
+        return min(k + 1, maxpad) // 2 * 2 if k >= 3 else 0
 
     def saturated(d):
-        return all(d[len(d) - 1 - k] <= 0.5 for k in range(15))
+        return all(d[len(d) - 1 - k] <= 0.5 for k in range(maxpad))
 
     return block(col), block(row), saturated(col), saturated(row)
 
@@ -365,6 +367,42 @@ def choose_parameter_sets(vid, rep, force=False, size=None):
         return best[3], best[4], how
 
 
+def choose_hevc(vid, rep, force=False, size=None):
+    """HEVC parameter sets (hevc_search) plus the display size: given, in-band, or inferred from the
+    padding exactly as for H.264 (E5), with the minimum coding block as the grid."""
+    with tempfile.TemporaryDirectory() as tmp:
+        vps, sps, pps, how = hevc_search.choose(vid, rep, RES, tmp, size)
+        S = hevc.parse_sps(sps)
+        mcb, cw, ch = S["min_cb"], S["coded_width"], S["coded_height"]
+        if size:
+            if (-(-size[0] // mcb) * mcb, -(-size[1] // mcb) * mcb) != (cw, ch):
+                raise SystemExit(f"--size {size[0]}x{size[1]} contradicts the decoder-verified coded size "
+                                 f"{cw}x{ch} (coding blocks of {mcb} pixels)")
+            rep.field("video.display_size", f"{size[0]}x{size[1]}", "given", "--size")
+            return vps, hevc.rewrite_sps(sps, size), pps, how + f"; display size {size[0]}x{size[1]} given"
+        if "video.display_size" in rep.fields:      # in-band SPS carried its conformance window
+            return vps, sps, pps, how
+        body = b"".join(hevc.annexb(hevc_search.nals(vid[i])) for i in range(min(4, len(vid))))
+        bw, bh, sat_w, sat_h = infer_crop(None, None, body, cw, ch, tmp, params=[vps, sps, pps],
+                                          fmt="hevc", maxpad=mcb - 1)
+        def crops(mw, mh):
+            return [(cw - x, ch - y) for y in range(0, mh + 1, 2) for x in range(0, mw + 1, 2)]
+        ev = [c for c in crops(bw, bh) if c in COMMON_SIZES]
+        pr = [c for c in crops(mcb - 2, mcb - 2) if c in COMMON_SIZES]
+        if ev:
+            (w2, h2), why = ev[0], f"common size within padding evidence {bw}x{bh} px"
+        elif pr and not (bw or bh):
+            (w2, h2), why = pr[0], "common-size prior only; padding not visible"
+        else:
+            w2, h2 = cw - (0 if sat_w else bw), ch - (0 if sat_h else bh)
+            why = f"padding evidence {bw}x{bh} px"
+            if sat_w or sat_h:
+                why += "; flat edge fills the last coding block, so " + " and ".join(
+                    a for a, f in (("width", sat_w), ("height", sat_h)) if f) + " left uncropped"
+        rep.field("video.display_size", f"{w2}x{h2}", "inferred", why, hint="--size WxH")
+        return vps, hevc.rewrite_sps(sps, (w2, h2)), pps, how + f"; display size {w2}x{h2} INFERRED ({why})"
+
+
 def main(src, outdir, force=False, fps=None, sample_rate=None, size=None):
     want_fps, want_sr = fps, sample_rate
     rep = Report(src)
@@ -375,20 +413,30 @@ def main(src, outdir, force=False, fps=None, sample_rate=None, size=None):
     s, e = find_mdat(buf)
     if bytes(buf[s - 4:s]) != b"mdat":
         raise SystemExit("64-bit (largesize) mdat header: not supported by the spike muxer")
-    sri, ch_cfg, (tiled, nreg) = detect_asc(buf, s, e)
-    tiles = [t for t in segment(buf, s, e, AacOracle(sri, ch_cfg)) if t[1] + t[2] <= e]
-    # a unit with no picture slice is not a frame (e.g. SPS/PPS whose keyframe was cut off)
-    V = [(o, n) for k, o, n in tiles if k == "V" and any(x[0] & 31 in (1, 5) for x in nals(bytes(buf[o:o + n])))]
+    vc = detect_video_codec(buf, s, e, [H264, hevc.HEVC])
+    codec = vc.name if vc else None
+    sri, ch_cfg, (tiled, nreg) = detect_asc(buf, s, e, vc or H264)
+    tiles = [t for t in segment(buf, s, e, AacOracle(sri, ch_cfg, vc or H264)) if t[1] + t[2] <= e]
+    is_slice = ((lambda x: hevc.nal_type(x) in hevc.VCL) if codec == "hevc" else (lambda x: x[0] & 31 in (1, 5)))
+    # a unit with no picture slice is not a frame (e.g. parameter sets whose keyframe was cut off)
+    V = [(o, n) for k, o, n in tiles if k == "V" and any(is_slice(x) for x in nals(bytes(buf[o:o + n])))]
     A = [(o, n) for k, o, n in tiles if k == "A"]
     vid = Units(buf, V)
     aud = Units(buf, A)
     unk = sum(n for k, o, n in tiles if k == "?")
-    print(f"tiles: {len(vid)} video AUs, {len(aud)} audio frames, {unk} unknown bytes; "
+    print(f"tiles: {len(vid)} {codec or 'video'} AUs, {len(aud)} audio frames, {unk} unknown bytes; "
           f"asc sri={sri} ({tiled}/{nreg} probe gaps tiled)")
+    if vid:
+        rep.field("video.codec", "H.265/HEVC" if codec == "hevc" else "H.264/AVC", "derived",
+                  "NAL unit structure of the media data")
 
     if not vid and not aud:
         raise SystemExit("nothing recognizable: no H.264 access units and no AAC frames")
-    if vid:
+    vps = None
+    if vid and codec == "hevc":
+        vps, sps, pps, how = choose_hevc(vid, rep, force, size)
+        print("parameter sets:", how)
+    elif vid:
         sps, pps, how = choose_parameter_sets(vid, rep, force, size)
         print("parameter sets:", how)
         open(os.path.join(outdir, "sps.bin"), "wb").write(sps)
@@ -406,7 +454,7 @@ def main(src, outdir, force=False, fps=None, sample_rate=None, size=None):
         sr_prov = ("derived", "AAC sampling-frequency family, unique")
     # the stream's own SPS may declare its frame rate (VUI timing). Regenerated SPS carry the
     # dummy encode's rate instead, so only in-band SPS count.
-    vui = parse_sps(sps).get("fps") if vid and how.startswith("in-band") else None
+    vui = parse_sps(sps).get("fps") if vid and codec == "h264" and how.startswith("in-band") else None
     if want_fps:
         fps, note = want_fps, f"video {want_fps} fps (given)"
         rep.field("video.fps", fps, "given", "--fps")
@@ -474,12 +522,18 @@ def main(src, outdir, force=False, fps=None, sample_rate=None, size=None):
             fps_num, fps_den = round(fps * 1000), 1000
         if vui and not want_fps:
             fps_num, fps_den = vui
-        spsd = parse_sps(sps)
-        heads = [first_slice_header(au) for au in vid]  # one pass over the frames, headers only
-        pres = presentation_order(heads, spsd)
-        sync = [i for i, h in enumerate(heads) if h[0] & 31 == 5]
+        if codec == "hevc":
+            spsd = hevc.parse_sps(sps)
+            heads = [next(n for n in nals(au) if hevc.nal_type(n) in hevc.VCL)[:HEADER_BYTES] for au in vid]
+            pres = hevc.presentation_order(heads, spsd, hevc.parse_pps(pps))
+            sync = [i for i, h in enumerate(heads) if hevc.nal_type(h) in hevc.IRAP]
+        else:
+            spsd = parse_sps(sps)
+            heads = [first_slice_header(au) for au in vid]  # one pass over the frames, headers only
+            pres = presentation_order(heads, spsd)
+            sync = [i for i, h in enumerate(heads) if h[0] & 31 == 5]
         rep.field("video.frame_order", "from POC", "derived", "picture order counts in slice headers")
-        video = dict(sps=sps, pps=pps, w=spsd["width"], h=spsd["height"], fps_num=fps_num,
+        video = dict(codec=codec, vps=vps, sps=sps, pps=pps, w=spsd["width"], h=spsd["height"], fps_num=fps_num,
                      fps_den=fps_den, offsets=[o for o, _ in V], sizes=[n for _, n in V],
                      pres=pres, sync=sync)
     out = os.path.join(outdir, "recovered.mp4")

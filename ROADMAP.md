@@ -98,9 +98,10 @@ Every failure is reported as such, never as silent garbage.
 **Exit:** exact avcC (or a decode-equivalent one, with the differing fields documented) for every x264 build in the corpus.
 
 ## M3 HEVC / x265
-- hvcC (VPS/SPS/PPS) regeneration from the x265 options SEI.
-- HEVC NAL walk (2-byte NAL header), POC and ordering.
-- First real test: `corpus/synthetic_crash.mp4`.
+- ~~HEVC NAL walk (2-byte NAL header), POC and ordering.~~ Done.
+- ~~First real test: `corpus/synthetic_crash.mp4`.~~ Done: blind, frame-exact with `--size`.
+- ~~hvcC regeneration~~ done via x265 preset defaults (FFmpeg-made MP4s carry no settings SEI in
+  the stream); still to do: the in-stream x265 SEI path, 10-bit, the other two x265 corpus files.
 
 **Exit:** frame-exact recovery of the x265 files in the corpus.
 

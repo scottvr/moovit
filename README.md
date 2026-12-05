@@ -17,13 +17,16 @@ moovit reconstructs what the reference would have supplied from the broken file 
 and what no tool can recover. [Methods](docs/METHODS.md) is the
 exact specification of each step. [Related work](docs/RELATED-WORK.md) surveys other tools and research.
 
-**Status: early prototype.** H.264 + AAC files from x264 recover frame-exact in testing. See
+**Status: early prototype.** H.264 + AAC files from x264, and HEVC files from x265, recover
+frame-exact in testing. See
 [FINDINGS.md](FINDINGS.md) for what works and what doesn't yet, and [ROADMAP.md](ROADMAP.md) for
-the plan: HEVC, phone/camera files, and where machine learning fits.
+the plan: phone/camera files, a benchmark, and where machine learning fits.
 
 ## Install
 
-Requires Python 3.10+ and `ffmpeg` with libx264 on `PATH`.
+Requires Python 3.10+ and `ffmpeg` with libx264 (and libx265 for HEVC) on `PATH`. HEVC recovery
+also needs libde265's `dec265` (e.g. `port install libde265`, `brew install libde265`,
+`apt install libde265-examples`), because FFmpeg's HEVC decoder does not report wrong geometry.
 
 ```sh
 git clone https://github.com/scottvr/moovit.git && cd moovit
@@ -43,7 +46,8 @@ look at if the result plays wrong.
 
 What works today: H.264 (x264-encoded, 2010 onward, or any stream carrying in-band SPS/PPS) with AAC
 (LC or HE), in MP4, truncated anywhere, with the moov missing, plus audio-only and video-only files.
-Resolution is found without a list of candidates.
+Resolution is found without a list of candidates. HEVC (H.265) from x265 (FFmpeg/HandBrake MP4s,
+which carry no settings string in the stream) recovers by searching x265's preset defaults.
 
 For developers, `dev/e2e.sh healthy.mp4 workdir/ 0.6` simulates a crash at 60%, recovers blind and
 compares the decoded frames with the original. `dev/score.py` scores frame-boundary detection

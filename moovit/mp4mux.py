@@ -66,6 +66,25 @@ def avc1(sps, pps, w, h):
     return full(b"stsd", 0, 0, struct.pack(">I", 1), entry)
 
 
+def hvc1(vps, sps, pps, w, h):
+    """HEVC sample entry with an hvcC (ISO/IEC 14496-15 8.3.3), all parameter sets in the box."""
+    from .segment import unescape
+    r = unescape(sps[2:])
+    ptl = r[1:13]                                   # general profile/tier/level: 12 bytes
+    from .hevc import parse_sps
+    s = parse_sps(sps)
+    arrays = b"".join(bytes([0x80 | t]) + struct.pack(">HH", 1, len(n)) + n
+                      for t, n in ((32, vps), (33, sps), (34, pps)))
+    hvcc = box(b"hvcC", bytes([1]) + ptl + struct.pack(">H", 0xF000) + bytes([
+        0xFC, 0xFC | s["chroma_format_idc"], 0xF8 | (s["bit_depth_luma"] - 8), 0xF8 | (s["bit_depth_chroma"] - 8)])
+        + struct.pack(">H", 0)
+        + bytes([((s["max_sub_layers_minus1"] + 1) << 3) | (s["temporal_id_nesting"] << 2) | 3, 3]) + arrays)
+    entry = box(b"hvc1", b"\0" * 6, struct.pack(">H", 1), b"\0" * 16, struct.pack(">HH", w, h),
+                struct.pack(">II", 0x480000, 0x480000), b"\0" * 4, struct.pack(">H", 1), b"\0" * 32,
+                struct.pack(">Hh", 0x18, -1), hvcc)
+    return full(b"stsd", 0, 0, struct.pack(">I", 1), entry)
+
+
 def desc(tag, payload):
     return bytes([tag, 0x80, 0x80, 0x80, len(payload)]) + payload
 
@@ -89,7 +108,9 @@ def write(path, src_bytes, mdat_hdr_off, end, video, audio):
         ctts = [(p - i + delay) * v["fps_den"] for i, p in enumerate(v["pres"])]
         vdur = n * v["fps_den"]
         mdur = vdur * movie_ts // v["fps_num"]
-        st = stbl(avc1(v["sps"], v["pps"], v["w"], v["h"]), v["sizes"], v["offsets"],
+        entry = (hvc1(v["vps"], v["sps"], v["pps"], v["w"], v["h"]) if v.get("codec") == "hevc"
+                 else avc1(v["sps"], v["pps"], v["w"], v["h"]))
+        st = stbl(entry, v["sizes"], v["offsets"],
                   [v["fps_den"]] * n, ctts, v["sync"])
         traks.append(trak(1, "vide", v["fps_num"], vdur + delay * v["fps_den"], mdur, st, v["w"], v["h"],
                           media_time=delay * v["fps_den"]))

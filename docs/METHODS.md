@@ -261,6 +261,99 @@ input and output.
 
 ---
 
+## H. HEVC (H.265)
+
+HEVC in MP4 is framed like H.264 (4-byte length prefixes), so sections A–D and F apply with the
+changes below. All HEVC syntax is from ITU-T H.265; x265 is used only as a black box (its output
+headers), never its source.
+
+### H0. Which video codec
+Walk the first 256 KiB of the `mdat` as each codec (B1/B2 or H1/H2) and count the access units
+found; byte-by-byte resync between them is capped at 65,536 steps. The codec with more units wins.
+Units, not bytes, are counted: one spurious multi-megabyte length prefix (H.264 reading of HEVC data
+once claimed 213 KB) would otherwise outweigh many real units. Recorded as `video.codec` (*derived*).
+
+### H1. Plausible HEVC NAL unit at an offset
+At offset `p`: a 4-byte big-endian length `n`, 3 ≤ `n` ≤ 32 MiB, fitting in the `mdat`; then the
+2-byte NAL header with
+- `forbidden_zero_bit` 0, `nuh_layer_id` 0, `nuh_temporal_id_plus1` ≥ 1;
+- `nal_unit_type` in {0–9, 16–21, 32–40}; for IRAP (16–23), VPS, SPS, EOS and EOB, temporal id 0;
+- last byte non-zero (the RBSP stop bit), except filler data (38);
+- slices (VCL): `slice_pic_parameter_set_id` ≤ 63, read after `first_slice_segment_in_pic_flag` and,
+  for IRAP types, `no_output_of_prior_pics_flag`;
+- SEI (39/40): first payload type in {0, 1, 4, 5, 6, 129, 132, 137, 144, 147}.
+
+### H2. HEVC access-unit boundaries
+A new access unit starts at an AUD, VPS, SPS, PPS or prefix SEI, or at a slice with
+`first_slice_segment_in_pic_flag` = 1, once the current unit holds a slice. Suffix SEI (40) belongs
+to the preceding picture. The AAC oracle (B3) and padding rules (B5) are unchanged; the walker takes
+the codec as a parameter.
+
+### H3. In-band VPS/SPS/PPS
+If all three occur in the first 8 access units and libde265 decodes the first 12 units with no
+complaint, they are used (*derived*); the display size comes from the SPS conformance window.
+
+### H4. Header candidates from x265 presets
+FFmpeg-made x265 MP4s keep x265's settings SEI only in the `moov` (`hvcC`), so it is lost with it.
+Instead, for each x265 preset (medium, ultrafast, superfast, veryfast, faster, fast, slow, slower,
+veryslow, placebo) × tune (none, zerolatency, fastdecode), encode 2 frames of a flat 1920x1080 8-bit
+4:2:0 source with FFmpeg's libx265 and keep the VPS/SPS/PPS. Identical header sets are merged (x265
+4.1 gives 5 distinct sets over the 10 presets without a tune: ultrafast; superfast;
+veryfast–slow; slower–veryslow; placebo). The rate setting needs no search: x265's PPS was identical
+for crf 18, 23, 28 and 35.
+
+### H5. Keyframe header consistency (no decode)
+For each candidate, parse the first slice segment header of the first IDR picture through to
+`byte_alignment()`, using the candidate SPS (SAO enabled, chroma format) and PPS (extra slice-header
+bits, output flag, chroma QP offsets, deblocking control, wavefront/tiles, header extension):
+slice type must be I; `num_entry_point_offsets` ≤ 1024, `offset_len_minus1` + 1 ≤ 32, and the
+entry-point offsets must sum to less than the NAL length; then `alignment_bit_equal_to_one` must read
+1 and the remaining alignment bits 0. A candidate whose wavefront/tiles flag is set but whose header
+fails this is discarded without decoding. On the test file it kept 4 of 17 candidates (all
+ultrafast/superfast variants), which is what made the search fast (44 s instead of 9 min).
+
+### H6. Picture height from wavefront entry points
+With wavefront parallel processing (x265's default) and one slice per picture, the IDR's
+`num_entry_point_offsets` + 1 equals the number of coding-tree-block rows (verified for 4 presets and
+4 sizes). The coded height is then one of `(rows − 1) × CTB + k × MinCb` for k = CTB/MinCb … 1
+(*derived* row count, `video.ctb_rows`). Without wavefronts, heights come from the common-size list.
+
+### H7. Geometry judged by libde265
+FFmpeg's HEVC decoder decodes wrong widths, heights and presets silently, so the judge is libde265's
+`dec265 -q` (an external program; not linked). A candidate is *clean* if the exit status is 0, no
+output line contains `WARNING` or `error`, and the expected number of frames was decoded. Wrong widths
+show as `end_of_sub_stream_one_bit not set` (the wavefront substream ends fall in the wrong place);
+too tall as `CTB outside of image area`; too short or the wrong preset as `coded parameter out of range`.
+Search, per surviving candidate, with checks run in parallel:
+1. keyframe only: every height from H6 × the common widths (rounded up to MinCb), then × every width
+   from 64 to 8192 in MinCb steps;
+2. each keyframe hit must also decode the first 12 access units (P/B frames included) cleanly;
+   keyframe-only matches that fail here are rejected (the wrong-preset candidates produced such
+   matches before H5 removed them).
+The first stage with a confirmed size wins. One confirmed size: `video.coded_size` *verified*;
+several: *inferred*, listed in the log. The SPS is rewritten with the coded size (bit-exact copy of
+every other field; a round trip of an unchanged SPS reproduces it byte for byte).
+
+### H8. HEVC display size
+As E5, with MinCb in place of the 16-pixel macroblock: `--size` (*given*, refused unless it rounds up
+to the verified coded size), else in-band (*derived*), else padding evidence over 4 decoded frames
+with runs up to MinCb − 1 (*inferred*). Written as an SPS conformance window (right/bottom offsets in
+chroma units).
+
+### H9. HEVC presentation order
+POC per H.265 8.3.1: `pic_order_cnt_lsb` from each picture's first slice segment header (absent for
+IDR, taken as 0); the MSB follows from the previous TemporalId-0 picture that is not RASL/RADL or a
+sub-layer non-reference picture; IRAP pictures start a new period (CRA only at the start of the
+stream). Pictures are ordered by (period, POC); sync samples are the IRAP pictures.
+
+### H10. HEVC output
+Sample entry `hvc1` with an `hvcC` (ISO/IEC 14496-15): the 12 general profile/tier/level bytes copied
+from the SPS, chroma format and bit depths from the SPS, `lengthSizeMinusOne` 3, and one array each
+for VPS, SPS and PPS with `array_completeness` 1.
+
+*Code:* `segment.detect_video_codec`, `segment.Codec`, `hevc.py`, `hevc_search.py`,
+`recover.choose_hevc`, `mp4mux.hvc1`. *First published:* M3-HEVC-COMMIT.
+
 ## G. Test methods
 
 - **Crash simulation:** keep the first fraction of a healthy file (`head -c`), which removes a

@@ -138,7 +138,8 @@ Contributions of `moovit scan` output from healthy clips are welcome.
 | encoder | leaves behind | status |
 |---|---|---|
 | x264 (any front end: FFmpeg, HandBrake, OBS, x264 CLI) | full settings string in the first frame | **verified**, builds from 2010 to 2024 |
-| x265 | full settings string in the first frame | expected; HEVC support planned |
+| x265 via FFmpeg into MP4 (FFmpeg, HandBrake) | nothing: the settings string goes into the `moov` and is lost with it. Its preset defaults still reproduce the headers. | **verified** (x265 4.1); recovered by preset search |
+| x265 CLI raw output | full settings string in the first frame | expected |
 | Microsoft Media Foundation H.264 encoder (Windows Snipping Tool, Game Bar, Clipchamp, …) | settings SEI with resolution, entropy mode and reference count (CAVLC variant) | reported by [ntrnghia/recover-mp4](https://github.com/ntrnghia/recover-mp4) |
 | AV1 encoders (libaom, SVT-AV1, rav1e) | codec configuration repeated in the stream at keyframes | expected |
 | VP9 (libvpx) | frame size in every frame header | expected |
