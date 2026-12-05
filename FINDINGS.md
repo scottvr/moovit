@@ -1,0 +1,88 @@
+# moovit: spike findings
+
+**Question:** can a moov-less, truncated H.264/AAC MP4 be made playable *without* a reference file,
+and is ML the way to do it?
+
+**Answer:** yes for x264-encoded files, and ML turned out not to be needed for
+the part the IDEATION doc targets. Stream classification and boundary detection come out exact with
+deterministic parsing plus libavcodec as an oracle. The real job of a reference file is to supply
+**codec configuration** (SPS/PPS, AudioSpecificConfig) and **timing**, and for x264 output those
+can be reconstructed blind.
+
+## What the bytes actually look like (corrects IDEATION Phase 1 assumptions)
+- In MP4 the video is **AVCC**: each NAL is prefixed by a 4-byte length. There are no Annex-B start codes.
+- The audio is **raw AAC**: there are no ADTS headers and no sync word at all.
+- SPS/PPS live **only in the moov** (`avcC`), so they are lost with it.
+- x264 writes its full options string in a SEI in the first frame.
+- ffmpeg's muxer tiles the mdat with no gaps and interleaves very finely (1–2 packets per run).
+
+## Pipeline (spike/)
+| step | how | file |
+|---|---|---|
+| video AU boundaries | walk length prefixes; sanity-check NAL header, slice header, trailing bits | `segment.py` |
+| audio frame boundaries | shortest prefix that libavcodec decodes as exactly one clean AAC frame (lengths accepted form a window `[true, true+k)`) | `segment.py` |
+| audio config | the ASC that exactly tiles the most audio gaps; channels from the first syntax element | `segment.py` |
+| SPS/PPS | parse the x264 SEI options → dummy x264 encode per candidate resolution → patch `pic_init_qp` (= int(crf) or qp) → decode oracle; pick the **largest** error-free MB grid | `recover.py`, `h264.py` |
+| presentation order | POC from slice headers (type 0) → ctts | `h264.py` |
+| timing | video AUs ÷ (AAC frames × 1024/sr), snapped to standard fps; this also breaks the 44.1k/48k tie | `recover.py` |
+| output | original bytes kept in place + new moov whose stco points at them (no remux) | `mp4mux.py` |
+
+## Results (blind; each file cut at 60%, so the moov is gone and the mdat is cut mid-packet)
+Segmentation scored against ffprobe ground truth: **100% exact** on 9 files (a 10th, fragmented, is out of scope):
+- baseline/CAVLC
+- main
+- high + 3 B-frames
+- CQP
+- 4 slices/frame
+- ffmpeg-aac
+- fdk-aac
+- HE-AAC
+- 32 kHz mono
+- a real 720x486 clip
+
+End to end, the decoded recovered file was compared to the original with framemd5. Every file
+recovered with zero ffmpeg warnings, and the video was frame-exact except for at most one frame at the cut.
+Audio was identical except for the last frame at the cut, plus the priming frame(s) for fdk and HE-AAC (the edit list assumes ffmpeg-aac's 1024; fdk uses 2048, which is not knowable blind).
+
+**Caveats on these results:**
+- **Circular test.** Every test file was made by the *same* x264 build (core 165) that regenerates the SPS/PPS. Cross-version regeneration is **untested**. On CAVLC streams a wrong PPS field can decode cleanly but produce wrong pixels, so the next check must diff the true avcC against the regenerated one field by field.
+- **Synthetic audio.** All test audio was noise. Speech, silence and quiet mono are untested.
+- **Frame rate.** Timing is only approximate: two 30 fps sources came out as 29.97 (the ratio is too noisy on 12 s clips). framemd5 does not check timestamps.
+- **A real failure.** `wtffmpeg3_converted.mp4` (720p, video-only) produced invalid AUs ("Invalid NAL unit size"). Not yet diagnosed.
+- **Audio-only files crash.** `mixed_audio.mp4` crashed (no video path).
+
+Run it: `sh spike/mkcorpus.sh OUT [real.mp4]`, `python spike/score.py file.mp4 0.7`,
+`sh spike/e2e.sh healthy.mp4 WORKDIR 0.6`.
+
+## HEVC test case
+`corpus/synthetic_crash.mp4` is the first 1 MiB of `bluebulb-coloredlight2.mp4`: **HEVC (libx265)**, video-only, 1624x750 at 60 fps. It is outside the H.264 scope of the spike, but it is the next case to handle. MP4 HEVC is also length-prefixed, and x265 writes its options in a SEI, so the same approach should carry over: hvcC/VPS/SPS/PPS regeneration instead of avcC.
+
+## Open work
+- **Backtracking.** Random bytes pass the NAL check at about 1 in 44k offsets, and the check runs about
+  once per packet, so a 2-hour file could see a handful of mislabels. A derail (a burst of unknown
+  bytes after a tile) should revisit the last V/A decision.
+- **Long-file stress test** (an hour or more) to measure the real mislabel rate.
+- **Tiny silent AAC frames** (about 6–10 bytes) and camera-style padding. Zero runs are never accepted as
+  AAC, but padding is currently skipped by the slow byte-scan resync.
+- Diagnose the `wtffmpeg3_converted.mp4` failure.
+- Add timestamp checks to `e2e.sh` (framemd5 ignores timing).
+
+## Known gaps / where learning *might* still earn a place
+1. **Non-x264 encoders** (phones, cameras, NVENC/VideoToolbox) don't write the options SEI, so SPS/PPS
+   need a search over the parameter space. Recording devices are the main commercial use case. A
+   learned prior over (device → likely params) could rank that search.
+2. **Video-only files**: with no audio there is nothing to estimate fps from. The spike defaults to 30.
+3. **Corrupt regions** (not just truncation): the resync is a naive byte scan.
+4. **Other codecs**: HEVC is similar (length-prefixed NALs, and x265 writes an options SEI too). Opus and AC-3 have other framing.
+5. Not handled yet:
+   - fragmented MP4 (easier: moofs index themselves)
+   - 64-bit mdat headers
+   - SPS/PPS scaling matrices
+   - `poc_type` 1
+   - interlaced input
+   - resolutions outside the candidate list (it should search the MB grid)
+6. **Speed**: the pure-Python bit parsing and per-candidate ffmpeg calls are fine for a spike. A real tool wants C/Rust or libav bindings.
+
+## Prior art
+untrunc (anthwlock, mcx forks) and movrepair both require a working reference file. Commercial
+tools (Treasured, Wondershare, Stellar) are closed. We found no open reference-free tool.
