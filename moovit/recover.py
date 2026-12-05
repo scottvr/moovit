@@ -1,4 +1,4 @@
-"""recover.py BROKEN.mp4 OUTDIR: reference-free recovery of a moov-less, truncated x264/AAC MP4.
+"""moovit recover BROKEN.mp4 OUTDIR: reference-free recovery of a moov-less, truncated x264/AAC MP4.
 
 1. segment the mdat (segment.py) into H.264 AUs and raw AAC frames
 2. rebuild SPS/PPS: parse x264's SEI options string, re-encode a 2-frame dummy with the same
@@ -8,10 +8,9 @@
 5. mux with ffmpeg -c copy
 """
 import os, re, struct, subprocess, sys, tempfile
-sys.path.insert(0, os.path.dirname(__file__))
-from segment import find_mdat, segment, AacOracle, detect_asc, asc_bytes
-from h264 import parse_sps, rewrite_pps_qp, rewrite_sps, frame_num_bits, presentation_order
-import mp4mux
+from .segment import find_mdat, segment, AacOracle, detect_asc, asc_bytes
+from .h264 import parse_sps, rewrite_pps_qp, rewrite_sps, frame_num_bits, presentation_order
+from . import mp4mux
 
 RES = [(w, h) for w, h in [
     (1920, 1080), (1280, 720), (854, 480), (848, 480), (640, 480), (640, 360), (720, 480),
@@ -312,8 +311,3 @@ def main(src, outdir, force=False):
                  dict(asc=asc_bytes(sri, ch), ch=ch, sr=SR[sri], offsets=[o for o, _ in A],
                       sizes=[n for _, n in A]))
     print("wrote", out, f"({spsd['width']}x{spsd['height']}, {len(sync)} keyframes)")
-
-
-if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a != "--force"]
-    main(args[0], args[1], force="--force" in sys.argv)

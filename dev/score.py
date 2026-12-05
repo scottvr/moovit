@@ -1,7 +1,6 @@
 """score.py HEALTHY.mp4 [CUT_FRACTION]: truncate+strip moov, segment blind, compare to ffprobe truth."""
 import subprocess, sys, time
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from segment import find_mdat, segment, AacOracle, detect_asc
+from moovit.segment import find_mdat, segment, AacOracle, detect_asc
 
 src = sys.argv[1]
 cut = float(sys.argv[2]) if len(sys.argv) > 2 else 0.7

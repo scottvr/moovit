@@ -8,3 +8,5 @@ __pycache__/
 IDEATION.md
 tools/colab/remote/ssh_run.sh
 tools/colab/remote/launch_common.py
+*.egg-info/
+build/

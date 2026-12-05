@@ -6,7 +6,7 @@ D=$(cd "$(dirname "$0")" && pwd); PY=$D/../.venv/bin/python
 SZ=$(stat -f %z "$H")
 # moov at end (no faststart): keep the first CUT of the file => moov gone, mdat cut mid-packet
 head -c $(python3 -c "print(int($SZ*$CUT))") "$H" > "$W/broken.mp4"
-$PY "$D/recover.py" "$W/broken.mp4" "$W"
+$PY -m moovit recover "$W/broken.mp4" "$W"
 md() { ffmpeg -v error -i "$1" -map 0:$2 -f framemd5 - | grep -v '^#' | awk -F, '{print $NF}'; }
 for s in v a; do
   md "$H" $s > "$W/orig.$s"; md "$W/recovered.mp4" $s > "$W/rec.$s" || true

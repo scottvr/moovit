@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "moovit"
+dynamic = ["version"]
+description = "Make truncated or moov-less MP4 files playable without a reference file"
+readme = "README.md"
+license = "LGPL-2.1-or-later"
+requires-python = ">=3.10"
+dependencies = ["av>=12", "numpy>=1.24"]
+
+[project.scripts]
+moovit = "moovit.cli:main"
+
+[tool.setuptools]
+packages = ["moovit"]
+
+[tool.setuptools.dynamic]
+version = {attr = "moovit.__version__"}

@@ -16,7 +16,7 @@ can be reconstructed blind.
 - x264 writes its full options string in a SEI in the first frame.
 - ffmpeg's muxer tiles the mdat with no gaps and interleaves very finely (1–2 packets per run).
 
-## Pipeline (spike/)
+## Pipeline (moovit/)
 | step | how | file |
 |---|---|---|
 | video AU boundaries | walk length prefixes; sanity-check NAL header, slice header, trailing bits | `segment.py` |
@@ -45,7 +45,7 @@ recovered with zero ffmpeg warnings, and the video was frame-exact except for at
 Audio was identical except for the last frame at the cut, plus the priming frame(s) for fdk and HE-AAC (the edit list assumes ffmpeg-aac's 1024; fdk uses 2048, which is not knowable blind).
 
 **Caveats on these results:**
-- **Cross-version x264** (`spike/xver.sh`, real x264 builds from 2010–2024, in-band SPS/PPS stripped):
+- **Cross-version x264** (`dev/xver.sh`, real x264 builds from 2010–2024, in-band SPS/PPS stripped):
 
   | x264 build | core | SPS core fields | PPS | video frames |
   |---|---|---|---|---|
@@ -65,8 +65,8 @@ Audio was identical except for the last frame at the cut, plus the priming frame
   recovers frame-exact over 17,383 frames, blind.
 - **Audio-only files crash.** `mixed_audio.mp4` crashed (no video path).
 
-Run it: `sh spike/mkcorpus.sh OUT [real.mp4]`, `python spike/score.py file.mp4 0.7`,
-`sh spike/e2e.sh healthy.mp4 WORKDIR 0.6`.
+Run it: `sh dev/mkcorpus.sh OUT [real.mp4]`, `python dev/score.py file.mp4 0.7`,
+`sh dev/e2e.sh healthy.mp4 WORKDIR 0.6`.
 
 ## HEVC test case
 `corpus/synthetic_crash.mp4` is the first 1 MiB of `bluebulb-coloredlight2.mp4`: **HEVC (libx265)**, video-only, 1624x750 at 60 fps. It is outside the H.264 scope of the spike, but it is the next case to handle. MP4 HEVC is also length-prefixed, and x265 writes its options in a SEI, so the same approach should carry over: hvcC/VPS/SPS/PPS regeneration instead of avcC.

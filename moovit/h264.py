@@ -1,5 +1,5 @@
 """Minimal H.264 syntax: SPS fields needed for POC, PPS parse/rewrite, slice-header POC lsb."""
-from segment import Bits, unescape
+from .segment import Bits, unescape
 
 HIGH = {100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135}
 

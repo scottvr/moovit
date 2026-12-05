@@ -15,7 +15,7 @@ open('$o/true_sps.bin','wb').write([x for x in p if x[0]&31==7][0]); open('$o/tr
     r=$(sh "$D/e2e.sh" "$o/h.mp4" "$o" 0.6 2>&1 | grep -E '  v:' | sed 's/.*recovered/rec/; s/frames; mismatched in prefix/mism/')
     pps=$(cmp -s "$o/pps.bin" "$o/true_pps.bin" && echo same || echo DIFF)
     sps=$("$D/../.venv/bin/python" -c "
-import sys; sys.path.insert(0,'$D'); from h264 import parse_sps
+import sys; from moovit.h264 import parse_sps
 t,r=(parse_sps(open('$o/'+f,'rb').read()) for f in ('true_sps.bin','sps.bin'))
 print({k:(t.get(k),r.get(k)) for k in set(t)|set(r) if t.get(k)!=r.get(k)} or 'same-core')" 2>&1 | tail -1)
     echo "x264 $v $n | $r | pps=$pps sps=$sps"
