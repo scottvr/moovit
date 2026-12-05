@@ -38,7 +38,9 @@ Even with no index, the `mdat` is far from random:
 - **Counters and checks are built into the codecs.** Frame numbers count up by exactly one per
   reference frame, picture order counts follow the group-of-pictures pattern, and a correctly
   configured decoder consumes each slice exactly to its last bit. These act like implicit checksums: a
-  wrong setting shows up as decode errors, not as a plausible-looking picture.
+  wrong setting usually shows up as decode errors. Not always: FFmpeg's decoder does not check every
+  one of these rules (a picture height that is too small can decode without complaint), so moovit adds
+  its own checks where the decoder is silent.
 
 ## 3. Finding the frames
 
