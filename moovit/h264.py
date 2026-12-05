@@ -74,7 +74,32 @@ def parse_sps(nal):
     hmb = hmu * (2 - s["frame_mbs_only"])
     s["width"] = wmb * 16 - 2 * (cl + cr)
     s["height"] = hmb * 16 - 2 * (2 - s["frame_mbs_only"]) * (ct + cb)
+    try:
+        s.update(_vui_timing(bs))
+    except (IndexError, ValueError):
+        pass  # truncated or unusual VUI: timing simply unknown
     return s
+
+
+def _vui_timing(bs):
+    """VUI (H.264 Annex E.1.1) up to timing_info. Returns {"fps": (time_scale, 2*num_units)} when
+    the encoder declared a frame rate; frame-coded streams tick twice per frame."""
+    if not bs.u(1):                      # vui_parameters_present_flag
+        return {}
+    if bs.u(1) and bs.u(8) == 255:       # aspect_ratio_info_present, aspect_ratio_idc == Extended_SAR
+        bs.u(16); bs.u(16)
+    if bs.u(1):                          # overscan_info_present
+        bs.u(1)
+    if bs.u(1):                          # video_signal_type_present
+        bs.u(3); bs.u(1)
+        if bs.u(1):                      # colour_description_present
+            bs.u(8); bs.u(8); bs.u(8)
+    if bs.u(1):                          # chroma_loc_info_present
+        bs.ue(); bs.ue()
+    if not bs.u(1):                      # timing_info_present
+        return {}
+    nu, ts = bs.u(32), bs.u(32)
+    return {"fps": (ts, 2 * nu)} if nu and ts else {}
 
 
 def _stop_bit(r):

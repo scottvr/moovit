@@ -42,6 +42,16 @@ def scan(path):
     return 0
 
 
+def _size(v):
+    try:
+        w, h = (int(x) for x in v.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected WxH, e.g. 1280x720")
+    if w <= 0 or h <= 0 or w % 2 or h % 2:
+        raise argparse.ArgumentTypeError("width and height must be positive and even")
+    return w, h
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="moovit", description=__doc__)
     ap.add_argument("--version", action="version", version=f"moovit {__version__}")
@@ -54,11 +64,12 @@ def main(argv=None):
     p.add_argument("--force", action="store_true", help="write output even if it does not decode cleanly")
     p.add_argument("--fps", type=float, help="video frame rate, when known (otherwise estimated or guessed)")
     p.add_argument("--sample-rate", type=int, help="audio sample rate, when known (e.g. 44100)")
+    p.add_argument("--size", type=_size, help="display size WxH, when known (e.g. 1000x666)")
     a = ap.parse_args(argv)
     if a.cmd == "scan":
         sys.exit(scan(a.file))
     from .recover import main as recover
-    recover(a.file, a.outdir, force=a.force, fps=a.fps, sample_rate=a.sample_rate)
+    recover(a.file, a.outdir, force=a.force, fps=a.fps, sample_rate=a.sample_rate, size=a.size)
 
 
 if __name__ == "__main__":

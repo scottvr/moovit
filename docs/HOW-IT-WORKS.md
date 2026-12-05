@@ -89,7 +89,8 @@ report says so instead of hiding it:
 - **Variable frame rate.** Screen recorders and phones often vary the time between frames. Those
   per-frame times lived in the index. moovit recovers such files at a constant rate.
 - **Frame rate without audio.** With audio, the ratio of video to audio frames gives the frame rate.
-  Video-only files have nothing to time against; the rate is a guess unless you supply `--fps`.
+  Streams that carry their own SPS often declare a nominal rate in it. Otherwise video-only files
+  have nothing to time against; the rate is a guess unless you supply `--fps`.
 - **30 vs 29.97 fps on short clips.** They differ by one frame every 33 seconds, too little to tell
   apart in a short clip.
 - **44.1 vs 48 kHz audio without video.** Both use identical AAC tables. With video, the A/V ratio
@@ -97,8 +98,11 @@ report says so instead of hiding it:
 - **Audio start delay.** Encoders prepend a short delay to the audio (1024 samples for FFmpeg's encoder,
   other values for others). It is recorded only in the index; moovit assumes FFmpeg's value.
 - **Display crop.** Video is coded in 16-pixel blocks, so a 1080-line picture is coded as 1088 lines
-  and cropped. The crop is sometimes visible as padding in the picture and sometimes not; moovit infers
-  it and labels it as inferred.
+  and cropped. x264 fills the extra lines by repeating the last real one, which is sometimes visible
+  and sometimes not. When the repeated block ends inside the last block row, moovit crops there. When
+  a flat edge (a black background, say) fills the whole last block row, the true edge cannot be seen,
+  and moovit crops nothing rather than cut off real picture. Either way the size is labelled
+  inferred, and `--size` sets it.
 - **Frames cut off at the end.** The last partial frame of a truncated file is gone.
 
 A tool that claims to recover these exactly without outside information is guessing.
@@ -119,7 +123,9 @@ Every recovered value is tagged with how it was obtained:
 If a recovery looks wrong (wrong speed, audio drift, black bars), the `estimated`, `inferred` and
 `guessed` values are where to look, and the matching command-line option is how to correct them.
 
-(The current prototype prints these as plain-text notes; the tagged report is in progress.)
+moovit prints this report after every recovery and writes it to `report.json` next to the output,
+together with SHA-256 hashes of the input and output and the versions of the tools used, so a result
+can be checked and reproduced.
 
 ## 7. What different encoders and devices leave behind
 

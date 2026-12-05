@@ -5,12 +5,14 @@
    options at each candidate resolution, keep the first whose SPS/PPS decode the real IDR cleanly
 3. AAC: config from detect_asc, channels from the first syntax element, wrap frames in ADTS
 4. timing: fps / sample-rate tie broken by the A/V frame ratio, snapped to standard rates
-5. mux with ffmpeg -c copy
+5. write a new moov over the original bytes (mp4mux.py)
+6. report every recovered value with how it was obtained (report.py)
 """
 import os, re, struct, subprocess, sys, tempfile
 from .segment import find_mdat, segment, AacOracle, detect_asc, asc_bytes
 from .h264 import parse_sps, rewrite_pps_qp, rewrite_sps, frame_num_bits, presentation_order
 from . import mp4mux
+from .report import Report
 
 RES = [(w, h) for w, h in [
     (1920, 1080), (1280, 720), (854, 480), (848, 480), (640, 480), (640, 360), (720, 480),
@@ -48,6 +50,16 @@ def x264_opts(first_au):
     return None
 
 
+def x264_core(au):
+    """'x264 core N rXXXX' from the settings SEI, or None."""
+    for n in nals(au):
+        if n[0] & 31 == 6:
+            m = re.search(rb"x264 - core (\d+)( r\d+)?", n)
+            if m:
+                return "x264 core " + m.group(1).decode() + (m.group(2) or b"").decode()
+    return None
+
+
 def x264_params(o):
     p = [f"{k}={o[k]}" for k in PASS if k in o]
     if "deblock" in o:
@@ -69,6 +81,8 @@ def sps_pps_for(params, w, h, tmp):
     parts = [x for x in re.split(b"\x00\x00\x00\x01|\x00\x00\x01", data) if x]
     sps = next(x for x in parts if x[0] & 31 == 7)
     pps = next(x for x in parts if x[0] & 31 == 8)
+    m = re.search(rb"x264 - core (\d+)( r\d+)?", data)
+    sps_pps_for.core = m and "libx264 core " + m.group(1).decode() + (m.group(2) or b"").decode()
     return sps, pps
 
 
@@ -112,8 +126,10 @@ COMMON_SIZES = {r for r in RES if r != (1920, 1088)}
 def infer_crop(sps, pps, body, w, h, tmp, frames=4):
     """x264 pads a picture up to the MB grid by repeating the last real row/column, so the
     padding shows up as a trailing run of (near-)identical rows/columns. Returns (crop_w, crop_h),
-    each < 16: the largest crops consistent with the pixels. Flat content at the edge makes the
-    block longer than the true padding, so the caller picks within the range."""
+    each < 16: the largest crops consistent with the pixels, plus whether each run is saturated.
+    A run that ends inside the last MB marks where the repeated block begins: the padding, or flat
+    picture plus padding. A run that fills the whole last MB (e.g. a black background reaching the
+    edge) says nothing about where the picture ends."""
     import numpy as np
     path = os.path.join(tmp, "crop.h264")
     open(path, "wb").write(annexb([sps, pps]) + body)
@@ -134,11 +150,16 @@ def infer_crop(sps, pps, body, w, h, tmp, frames=4):
         k = 0
         while k < 15 and d[len(d) - 1 - k] <= 0.5:
             k += 1
-        return min(k + 1, 15) // 2 * 2 if k else 0
-    return block(col), block(row)
+        # a run of 1-2 identical lines happens naturally; below 4 px it is not evidence
+        return min(k + 1, 15) // 2 * 2 if k >= 3 else 0
+
+    def saturated(d):
+        return all(d[len(d) - 1 - k] <= 0.5 for k in range(15))
+
+    return block(col), block(row), saturated(col), saturated(row)
 
 
-def choose_parameter_sets(vid, force=False):
+def choose_parameter_sets(vid, rep, force=False, size=None):
     """Returns (sps, pps, description). Order: in-band sets > x264-SEI regeneration with a
     modern x264 > the same with frame_num/POC widths fixed for old x264 builds. Refuses rather
     than returning sets that do not decode cleanly."""
@@ -148,6 +169,10 @@ def choose_parameter_sets(vid, force=False):
         if 7 in inband and 8 in inband:
             err = decode_errors(annexb([inband[7], inband[8]]) + body, tmp)
             if err == 0:
+                rep.field("video.parameter_sets", "in-band", "derived",
+                          "SPS/PPS carried in the stream; decode check clean")
+                d = parse_sps(inband[7])
+                rep.field("video.display_size", f"{d['width']}x{d['height']}", "derived", "SPS crop fields")
                 return inband[7], inband[8], "in-band SPS/PPS found in the stream"
         opts = x264_opts(vid[0])
         if not opts:
@@ -157,6 +182,12 @@ def choose_parameter_sets(vid, force=False):
         rc = opts.get("rc", "crf")
         init_qp = int(float(opts["qp"])) if rc == "cqp" else int(float(opts["crf"])) if rc == "crf" else 26
         print("x264-params:", params, "| pic_init_qp", init_qp)
+        rep.field("video.encoder", x264_core(vid[0]) or "x264", "derived", "settings SEI in the first frame")
+        if rc in ("crf", "cqp"):
+            rep.field("video.pic_init_qp", init_qp, "derived", f"x264 settings ({rc})")
+        else:
+            rep.field("video.pic_init_qp", init_qp, "inferred", f"default assumed for rc={rc}")
+        geo = {}
         base = sps_pps_for(params, 1920, 1080, tmp)  # one dummy; geometry is rewritten per trial
         base = (base[0], rewrite_pps_qp(base[1], init_qp))
 
@@ -179,6 +210,7 @@ def choose_parameter_sets(vid, force=False):
                 key = (err, -grid(w, h)[0] * grid(w, h)[1])
                 if best is None or key < best[0]:
                     best = (key, w, h, t[1], t[2])
+            geo.update(how="size list", tag="inferred")
             if best and best[0][0]:
                 best = sweep_width(fix) or best
             return refine_height(best, fix) if best and best[0][0] == 0 else best
@@ -201,11 +233,15 @@ def choose_parameter_sets(vid, force=False):
         def refine_height(best, fix):
             key, w, h, sps, pps = best
             rows = exact_rows(w, fix)
-            if rows and rows != (h + 15) // 16:
-                h = rows * 16
-                t = trial(w, h, fix)
+            if rows == (h + 15) // 16:
+                geo.update(how=geo["how"] + "; height confirmed by concealment count", tag="verified")
+            elif rows:
+                t = trial(w, rows * 16, fix)
                 if t and sum(t[0]) == 0:
-                    return (0, -grid(w, h)[0] * rows), w, h, t[1], t[2]
+                    geo.update(how="height from concealment count", tag="verified")
+                    return (0, -grid(w, rows * 16)[0] * rows), w, rows * 16, t[1], t[2]
+            else:
+                geo["how"] += "; height NOT confirmed (largest clean grid)"
             return best
 
         def sweep_width(fix):
@@ -219,6 +255,8 @@ def choose_parameter_sets(vid, force=False):
                 return None
             _, wmb, rows = max(found)
             print(f"width sweep: {wmb * 16}x{rows * 16} coded ({len(found)} width(s) consistent)")
+            geo.update(how=f"width sweep + concealment count ({len(found)} width(s) consistent)",
+                       tag="verified" if len(found) == 1 else "inferred")
             t = trial(wmb * 16, rows * 16, fix)
             return ((sum(t[0]), 0), wmb * 16, rows * 16, t[1], t[2]) if t else None
 
@@ -240,12 +278,22 @@ def choose_parameter_sets(vid, force=False):
                 cand = search(lambda sps: rewrite_sps(sps, fn, poc_type, lp))
                 if cand[0][0] == 0:
                     best = cand
+                    rep.field("video.frame_num_bits", fn, "derived",
+                              "first reference frame after an IDR has frame_num 1")
+                    rep.field("video.poc", f"type {poc_type}" + (f", lsb {lp} bits" if lp else ""),
+                              "verified", "searched; decode check clean")
                     how = (f"regenerated from x264 SEI, old-x264 field widths "
                            f"(frame_num {fn} bits, poc_type {poc_type}"
                            + (f", poc lsb {lp} bits" if lp else "") + f"), {cand[1]}x{cand[2]}")
                     break
+        cw, ch_ = grid(best[1], best[2])
+        rep.field("video.coded_size", f"{cw * 16}x{ch_ * 16}", geo.get("tag", "inferred"),
+                  "decode check; " + geo.get("how", "size list"), hint="--size WxH")
+        if best[0][0] == 0 and (best[1], best[2]) in RES:
+            rep.field("video.display_size", f"{best[1]}x{best[2]}", "inferred",
+                      "common size for this coded grid; crop is not in the bitstream", hint="--size WxH")
         if best[0][0] == 0 and (best[1], best[2]) not in RES:
-            bw, bh = infer_crop(best[3], best[4], body, best[1], best[2], tmp)
+            bw, bh, flat_w, flat_h = infer_crop(best[3], best[4], body, best[1], best[2], tmp)
             # Every even crop up to the padding block is consistent with the pixels, but x264's
             # padding is not always visible after coding (psy tuning texturizes it). Preference:
             # common size within the evidence > common size within one MB (prior only) > block.
@@ -258,18 +306,40 @@ def choose_parameter_sets(vid, force=False):
             elif pr:
                 (w2, h2), why = pr[0], "common-size prior only; padding not visible"
             else:
-                (w2, h2), why = (best[1] - bw, best[2] - bh), f"padding evidence {bw}x{bh} px"
+                # a saturated run cannot be told from padding: crop nothing on that axis rather
+                # than hide real picture (at worst a few repeated edge pixels stay visible)
+                cw2, ch2 = (0 if flat_w else bw), (0 if flat_h else bh)
+                (w2, h2) = (best[1] - cw2, best[2] - ch2)
+                why = f"padding evidence {bw}x{bh} px"
+                if flat_w or flat_h:
+                    why += ("; flat edge fills the last macroblock, padding indistinguishable from picture, so "
+                            + " and ".join(a for a, f in (("width", flat_w), ("height", flat_h)) if f)
+                            + " left uncropped")
             if (w2, h2) != (best[1], best[2]):
                 best = (best[0], w2, h2, rewrite_sps(best[3], size=(w2, h2)), best[4])
             how += f"; display size {w2}x{h2} INFERRED ({why})"
+            rep.field("video.display_size", f"{w2}x{h2}", "inferred", why, hint="--size WxH")
+        if size and best[0][0] == 0:
+            if grid(*size) != grid(best[1], best[2]):
+                raise SystemExit(f"--size {size[0]}x{size[1]} contradicts the decoder-verified coded size "
+                                 f"{grid(best[1], best[2])[0] * 16}x{grid(best[1], best[2])[1] * 16}: "
+                                 "the display size must fit the same 16-pixel grid")
+            best = (best[0], size[0], size[1], rewrite_sps(best[3], size=size), best[4])
+            how += f"; display size {size[0]}x{size[1]} given"
+            rep.field("video.display_size", f"{size[0]}x{size[1]}", "given", "--size")
+        rep.field("video.parameter_sets", "regenerated",
+                  "verified" if best[0][0] == 0 else "guessed",
+                  f"x264 settings SEI fed to {getattr(sps_pps_for, 'core', None) or 'libx264'}; "
+                  f"decode check: {best[0][0]} complaints")
         if best[0][0] and not force:
             raise SystemExit(f"REFUSING: best candidate still has {best[0][0]} decoder complaints; "
                              "output would be garbage (pass --force to write it anyway)")
         return best[3], best[4], how
 
 
-def main(src, outdir, force=False, fps=None, sample_rate=None):
+def main(src, outdir, force=False, fps=None, sample_rate=None, size=None):
     want_fps, want_sr = fps, sample_rate
+    rep = Report(src)
     os.makedirs(outdir, exist_ok=True)
     raw = open(src, "rb").read()
     buf = memoryview(raw)
@@ -278,7 +348,8 @@ def main(src, outdir, force=False, fps=None, sample_rate=None):
         raise SystemExit("64-bit (largesize) mdat header: not supported by the spike muxer")
     sri, ch_cfg, (tiled, nreg) = detect_asc(buf, s, e)
     tiles = [t for t in segment(buf, s, e, AacOracle(sri, ch_cfg)) if t[1] + t[2] <= e]
-    V = [(o, n) for k, o, n in tiles if k == "V"]
+    # a unit with no picture slice is not a frame (e.g. SPS/PPS whose keyframe was cut off)
+    V = [(o, n) for k, o, n in tiles if k == "V" and any(x[0] & 31 in (1, 5) for x in nals(bytes(buf[o:o + n])))]
     A = [(o, n) for k, o, n in tiles if k == "A"]
     vid = [bytes(buf[o:o + n]) for o, n in V]
     aud = [bytes(buf[o:o + n]) for o, n in A]
@@ -289,7 +360,7 @@ def main(src, outdir, force=False, fps=None, sample_rate=None):
     if not vid and not aud:
         raise SystemExit("nothing recognizable: no H.264 access units and no AAC frames")
     if vid:
-        sps, pps, how = choose_parameter_sets(vid, force)
+        sps, pps, how = choose_parameter_sets(vid, rep, force, size)
         print("parameter sets:", how)
         open(os.path.join(outdir, "sps.bin"), "wb").write(sps)
         open(os.path.join(outdir, "pps.bin"), "wb").write(pps)
@@ -299,12 +370,33 @@ def main(src, outdir, force=False, fps=None, sample_rate=None):
         if want_sr not in SR:
             raise SystemExit(f"--sample-rate must be one of {SR}")
         sri = SR.index(want_sr)
+    sr_prov = None
+    if want_sr:
+        sr_prov = ("given", "--sample-rate")
+    elif sri not in SR_TIES:
+        sr_prov = ("derived", "AAC sampling-frequency family, unique")
+    # the stream's own SPS may declare its frame rate (VUI timing). Regenerated SPS carry the
+    # dummy encode's rate instead, so only in-band SPS count.
+    vui = parse_sps(sps).get("fps") if vid and how.startswith("in-band") else None
     if want_fps:
         fps, note = want_fps, f"video {want_fps} fps (given)"
+        rep.field("video.fps", fps, "given", "--fps")
+    elif vui:
+        fps = vui[0] / vui[1]
+        note = f"video {fps:g} fps (SPS timing {vui[0]}/{vui[1]})"
+        rep.field("video.fps", round(fps, 3), "derived", f"SPS VUI timing ({vui[0]}/{vui[1]}); variable-rate "
+                  "streams declare a nominal rate", hint="--fps")
+        if aud and not want_sr:
+            si = min(SR_TIES.get(sri, [sri]), key=lambda i: abs(len(vid) / (len(aud) * 1024 / SR[i]) - fps))
+            if si != sri or sri in SR_TIES:
+                sri = si
+                sr_prov = ("estimated", "A/V frame ratio against the SPS frame rate")
     elif vid and aud and want_sr:
         fps_est = len(vid) / (len(aud) * 1024 / SR[sri])
         fps = min(FPS, key=lambda x: abs(x - fps_est) / x)
         note = f"video {fps} fps (estimated {fps_est:.3f})"
+        rep.field("video.fps", fps, "estimated", f"A/V frame ratio ({fps_est:.3f}), snapped to a standard rate",
+                  hint="--fps")
     elif vid and aud:
         cands = []
         for si in SR_TIES.get(sri, [sri]):
@@ -313,8 +405,13 @@ def main(src, outdir, force=False, fps=None, sample_rate=None):
             cands.append((abs(f - fps_est) / f, si, f, fps_est))
         _, sri, fps, fps_est = min(cands)
         note = f"video {fps} fps (estimated {fps_est:.3f})"
+        rep.field("video.fps", fps, "estimated", f"A/V frame ratio ({fps_est:.3f}), snapped to a standard rate",
+                  hint="--fps")
+        if len(cands) > 1:
+            sr_prov = ("estimated", f"A/V frame ratio chose between {[SR[c[1]] for c in cands]} Hz")
     elif vid:
         fps, note = 30, "video 30 fps GUESSED (no audio to time against; pass --fps)"
+        rep.field("video.fps", 30, "guessed", "no audio to time against", hint="--fps")
     else:
         fps = None
         if want_sr:
@@ -324,6 +421,7 @@ def main(src, outdir, force=False, fps=None, sample_rate=None):
             sri = min(tie, key=lambda i: SR[i] not in (44100, 22050, 11025))
             note = (f"audio-only: sample rate {SR[sri]} GUESSED (bitstream cannot separate "
                     f"{[SR[i] for i in tie]}; pass --sample-rate)")
+            sr_prov = ("guessed", f"bitstream cannot separate {[SR[i] for i in tie]} Hz; no video to time against")
         else:
             note = "audio-only"
     # channels from the first syntax element: SCE (0) = mono, CPE (1) = stereo. Majority over many
@@ -331,15 +429,26 @@ def main(src, outdir, force=False, fps=None, sample_rate=None):
     ids = [f[0] >> 5 for f in aud[:200] if f[0] >> 5 in (0, 1)]
     ch = 2 if ids and ids.count(1) > ids.count(0) else 1
     print(f"audio {SR[sri]} Hz, {ch} ch; {note}" if aud else note)
+    if aud:
+        rep.field("audio.codec", "AAC", "verified",
+                  f"decoder accepts frames that tile the gaps exactly ({tiled}/{nreg} probe gaps)" if nreg
+                  else "decoder accepts each frame exactly at its end, frame after frame")
+        rep.field("audio.sample_rate", SR[sri], *sr_prov, hint="--sample-rate")
+        rep.field("audio.channels", ch, "derived", f"first syntax element of {len(ids)} frames")
+        rep.field("audio.start_delay", "1024 samples", "guessed",
+                  "FFmpeg AAC encoder default; recorded only in the lost index")
 
     video = None
     if vid:
         fps_num, fps_den = (round(fps * 1001), 1001) if fps != int(fps) else (int(fps) * 1000, 1000)
         if fps != int(fps) and abs(fps_num / 1001 - fps) > 0.01:  # non-NTSC fractional rate, e.g. 12.5
             fps_num, fps_den = round(fps * 1000), 1000
+        if vui and not want_fps:
+            fps_num, fps_den = vui
         spsd = parse_sps(sps)
         pres = presentation_order([next(n for n in nals(au) if n[0] & 31 in (1, 5)) for au in vid], spsd)
         sync = [i for i, au in enumerate(vid) if any(n[0] & 31 == 5 for n in nals(au))]
+        rep.field("video.frame_order", "from POC", "derived", "picture order counts in slice headers")
         video = dict(sps=sps, pps=pps, w=spsd["width"], h=spsd["height"], fps_num=fps_num,
                      fps_den=fps_den, offsets=[o for o, _ in V], sizes=[n for _, n in V],
                      pres=pres, sync=sync)
@@ -349,3 +458,8 @@ def main(src, outdir, force=False, fps=None, sample_rate=None):
                  dict(asc=asc_bytes(sri, ch), ch=ch, sr=SR[sri], offsets=[o for o, _ in A],
                       sizes=[n for _, n in A]))
     print("wrote", out, f"({video['w']}x{video['h']}, {len(video['sync'])} keyframes)" if video else "(audio only)")
+    rep.counts = dict(video_frames=len(vid), keyframes=len(video["sync"]) if video else 0,
+                      audio_frames=len(aud), unknown_bytes=unk, mdat_bytes_after_last_frame=e - last)
+    print(rep.render())
+    rep.write_json(os.path.join(outdir, "report.json"), out)
+    print("report:", os.path.join(outdir, "report.json"))

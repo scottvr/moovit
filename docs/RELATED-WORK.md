@@ -42,8 +42,10 @@ Last reviewed: 2026-12-05.
   21 distinct pairs).
   - **Patent application:** the same method is the subject of US 2023/0319280 A1 (application
     18/131,002, filed 2023-04-05, priority to a provisional of 2022-04-05; assignee Hamad bin Khalifa
-    University; listed as pending as of this review). moovit does not implement the dictionary,
-    entropy-mode classifier or dictionary-update method described there.
+    University). Prosecution history: final rejections mailed 2025-02-19 and 2025-11-17; after further
+    examination, a notice of allowance was mailed 2026-08-10. The claims as allowed have not yet been
+    reviewed here and may be narrower than the published application's. moovit does not implement
+    the dictionary, entropy-mode classifier or dictionary-update method described there.
 - **Defraser** (Netherlands Forensic Institute): fragment carving that decodes video fragments using a
   library of headers from previously seen videos. Described in E. Casey and R. Zoun, "Design tradeoffs
   for developing fragmented video carving tools," Digital Investigation 11 (2014).

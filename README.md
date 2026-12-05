@@ -33,7 +33,12 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 
 Recovery refuses rather than writing a file that does not decode cleanly (`--force` overrides). When a
 value cannot be known from the bytes (frame rate of a video-only file, 44.1 vs 48 kHz for audio-only),
-the output says it was guessed; `--fps` and `--sample-rate` supply it.
+the output says it was guessed; `--fps`, `--sample-rate` and `--size` supply it.
+
+Every recovery prints a report and writes `outdir/report.json`: each recovered value with how it was
+obtained (`given`, `verified`, `derived`, `estimated`, `inferred` or `guessed`) and where from, plus
+input and output SHA-256 hashes and the tool versions used. Values marked `<- check` are the ones to
+look at if the result plays wrong.
 
 What works today: H.264 (x264-encoded, 2010 onward, or any stream carrying in-band SPS/PPS) with AAC
 (LC or HE), in MP4, truncated anywhere, with the moov missing, plus audio-only and video-only files.
