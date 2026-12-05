@@ -58,12 +58,23 @@ Audio was identical except for the last frame at the cut, plus the priming frame
   instead of refusing; that must change.
 - **In-band parameter sets.** Some muxing paths (e.g. `ffmpeg -i raw.264 -c copy out.mp4`) keep SPS/PPS
   inside the first sample. The recovery should detect and use them directly.
-- **Synthetic audio.** All test audio was noise. Speech, silence and quiet mono are untested.
-- **Frame rate.** Timing is only approximate: two 30 fps sources came out as 29.97 (the ratio is too noisy on 12 s clips). framemd5 does not check timestamps.
+- **Silent audio.** The audio is still synthetic noise, but the one-hour test below alternates noise with
+  digital silence (87k six-byte AAC frames). Speech and music are untested.
+- **Frame rate.** `dev/compare.py` checks timestamps. With audio, fps comes from the A/V frame ratio:
+  exact on long files, but 30 vs 29.97 is ambiguous on short clips (they differ by one frame every 33 s;
+  the resulting drift on a 12 s clip is about 7 ms). Video-only files have nothing to time against, so fps is
+  a flagged guess unless `--fps` is given. Variable-frame-rate sources (screen recordings) can only be
+  recovered at a constant rate: per-frame timing lived in the lost moov.
 - **Former real failure, now fixed.** `wtffmpeg3_converted.mp4` (1280x756, faststart) failed for two
   reasons: the crash simulation left the original moov in front, and 756 was not a listed size. It now
   recovers frame-exact over 17,383 frames, blind.
-- **Audio-only files crash.** `mixed_audio.mp4` crashed (no video path).
+- **Audio-only files** recover. The 44.1k/48k tie is a flagged guess unless `--sample-rate` is given.
+- **Long file.** One hour of x264 `ultrafast` (CAVLC, the setting where wrong headers fail silently) with
+  stereo AAC alternating noise and silence: 236,734 packets segmented 100% exact; recovered video 97,326
+  frames with 0 mismatches and exact timing; audio exact except the frame at the cut. About 6 min to
+  segment and 9.5 min end to end on a 2015-class laptop.
+- **Padding.** Zero runs (1 byte to 4 KiB) and `free` boxes inserted between packets: every packet
+  still found exactly (`dev/padtest.py`, 4 files × 5 random layouts).
 
 Run it: `sh dev/mkcorpus.sh OUT [real.mp4]`, `python dev/score.py file.mp4 0.7`,
 `sh dev/e2e.sh healthy.mp4 WORKDIR 0.6`.
@@ -84,14 +95,13 @@ Run it: `sh dev/mkcorpus.sh OUT [real.mp4]`, `python dev/score.py file.mp4 0.7`,
 - **`err_detect aggressive`** makes CAVLC report bits left over after the last macroblock.
 
 ## Open work
-- **Backtracking.** Random bytes pass the NAL check at about 1 in 44k offsets, and the check runs about
-  once per packet, so a 2-hour file could see a handful of mislabels. A derail (a burst of unknown
-  bytes after a tile) should revisit the last V/A decision.
-- **Long-file stress test** (an hour or more) to measure the real mislabel rate.
-- **Tiny silent AAC frames** (about 6–10 bytes) and camera-style padding. Zero runs are never accepted as
-  AAC, but padding is currently skipped by the slow byte-scan resync.
-- Diagnose the `wtffmpeg3_converted.mp4` failure.
-- Add timestamp checks to `e2e.sh` (framemd5 ignores timing).
+- **Memory and disk use.** Recovery reads the whole file into RAM and writes a full copy plus the new
+  moov. Large files want mmap, streaming, and an append-in-place mode (write only the moov).
+- **Derail recovery.** Random bytes pass the NAL check at about 1 in 44k offsets. Weak calls are now vetted
+  by what follows them, and no mislabel appeared in the one-hour test, but a general backtrack on a
+  burst of unknown bytes is not implemented.
+- **Edit lists.** Audio priming is assumed to be 1024 samples (ffmpeg-aac); fdk-aac and HE-AAC differ.
+- HEVC; encoders without an options SEI; real speech/music audio; fragmented MP4.
 
 ## Known gaps / where learning *might* still earn a place
 1. **Non-x264 encoders** (phones, cameras, NVENC/VideoToolbox) don't write the options SEI, so SPS/PPS

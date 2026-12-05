@@ -326,7 +326,10 @@ def main(src, outdir, force=False, fps=None, sample_rate=None):
                     f"{[SR[i] for i in tie]}; pass --sample-rate)")
         else:
             note = "audio-only"
-    ch = 2 if aud and aud[0][0] >> 5 == 1 else 1
+    # channels from the first syntax element: SCE (0) = mono, CPE (1) = stereo. Majority over many
+    # frames: an encoder's first frame can lead with a FIL element (id 6).
+    ids = [f[0] >> 5 for f in aud[:200] if f[0] >> 5 in (0, 1)]
+    ch = 2 if ids and ids.count(1) > ids.count(0) else 1
     print(f"audio {SR[sri]} Hz, {ch} ch; {note}" if aud else note)
 
     video = None

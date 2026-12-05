@@ -28,6 +28,14 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 .venv/bin/moovit recover broken.mp4 outdir/   # writes outdir/recovered.mp4
 ```
 
+Recovery refuses rather than writing a file that does not decode cleanly (`--force` overrides). When a
+value cannot be known from the bytes (frame rate of a video-only file, 44.1 vs 48 kHz for audio-only),
+the output says it was guessed; `--fps` and `--sample-rate` supply it.
+
+What works today: H.264 (x264-encoded, 2010 onward, or any stream carrying in-band SPS/PPS) with AAC
+(LC or HE), in MP4, truncated anywhere, with the moov missing, plus audio-only and video-only files.
+Resolution is found without a list of candidates.
+
 For developers, `dev/e2e.sh healthy.mp4 workdir/ 0.6` simulates a crash at 60%, recovers blind and
 compares the decoded frames with the original. `dev/score.py` scores frame-boundary detection
 against ground truth, and `dev/xver.sh` runs the cross-version x264 tests.
