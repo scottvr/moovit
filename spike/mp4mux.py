@@ -103,6 +103,17 @@ def write(path, src_bytes, mdat_hdr_off, end, video, audio):
     moov = box(b"moov", mvhd, *traks)
     with open(path, "wb") as f:
         f.write(src_bytes[:end])
+        # neutralize any stale moov ahead of the mdat (faststart files, interrupted rewrites):
+        # players read the first moov they find, and the old one points at samples that are gone
+        i = 0
+        while i + 8 <= mdat_hdr_off:
+            sz, typ = struct.unpack_from(">I4s", src_bytes, i)
+            if sz < 8:
+                break
+            if typ == b"moov":
+                f.seek(i + 4)
+                f.write(b"free")
+            i += sz
         f.seek(mdat_hdr_off)
         if end - mdat_hdr_off > 0xFFFFFFFF:
             raise NotImplementedError("needs 64-bit mdat header rewrite")

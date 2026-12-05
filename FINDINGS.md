@@ -60,7 +60,9 @@ Audio was identical except for the last frame at the cut, plus the priming frame
   inside the first sample. The recovery should detect and use them directly.
 - **Synthetic audio.** All test audio was noise. Speech, silence and quiet mono are untested.
 - **Frame rate.** Timing is only approximate: two 30 fps sources came out as 29.97 (the ratio is too noisy on 12 s clips). framemd5 does not check timestamps.
-- **A real failure.** `wtffmpeg3_converted.mp4` (720p, video-only) produced invalid AUs ("Invalid NAL unit size"). Not yet diagnosed.
+- **Former real failure, now fixed.** `wtffmpeg3_converted.mp4` (1280x756, faststart) failed for two
+  reasons: the crash simulation left the original moov in front, and 756 was not a listed size. It now
+  recovers frame-exact over 17,383 frames, blind.
 - **Audio-only files crash.** `mixed_audio.mp4` crashed (no video path).
 
 Run it: `sh spike/mkcorpus.sh OUT [real.mp4]`, `python spike/score.py file.mp4 0.7`,
@@ -68,6 +70,18 @@ Run it: `sh spike/mkcorpus.sh OUT [real.mp4]`, `python spike/score.py file.mp4 0
 
 ## HEVC test case
 `corpus/synthetic_crash.mp4` is the first 1 MiB of `bluebulb-coloredlight2.mp4`: **HEVC (libx265)**, video-only, 1624x750 at 60 fps. It is outside the H.264 scope of the spike, but it is the next case to handle. MP4 HEVC is also length-prefixed, and x265 writes its options in a SEI, so the same approach should carry over: hvcC/VPS/SPS/PPS regeneration instead of avcC.
+
+## Resolution and crop, without a candidate list
+- **Width and height:** decode only the IDR at a deliberately too-tall height. With the right width, the
+  decoded macroblocks fill exactly the true number of rows and the rest is concealed, so decoded MBs =
+  width_MBs × rows. Wrong widths either fail hard or leave a non-multiple. One decode per candidate
+  width, about 60 s for a full sweep from 64 px to 3840 px. (ffmpeg does not check CABAC slice
+  termination, which is why a too-short height never complains.)
+- **Display crop:** not in the bitstream; inferred and flagged as such. x264 pads to the MB grid by
+  repeating the last row, which is sometimes visible as a block of identical rows and sometimes
+  texturized away by psy tuning. Preference: a common size within the visible padding, then a common size
+  within one MB (prior only), then the visible padding.
+- **`err_detect aggressive`** makes CAVLC report bits left over after the last macroblock.
 
 ## Open work
 - **Backtracking.** Random bytes pass the NAL check at about 1 in 44k offsets, and the check runs about

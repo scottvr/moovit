@@ -84,9 +84,10 @@ def _stop_bit(r):
     return total - 1
 
 
-def rewrite_sps(nal, log2_fn, poc_type, log2_poc=None):
-    """Re-serialize an SPS with different frame_num / POC field widths; everything after the POC
-    fields (refs, size, cropping, VUI) is copied bit for bit."""
+def rewrite_sps(nal, log2_fn=None, poc_type=None, log2_poc=None, size=None):
+    """Re-serialize an SPS, optionally changing the frame_num / POC field widths and the picture
+    size (pixels; MB grid + bottom/right crop). Every other field, VUI included, is copied bit for
+    bit. Progressive (frame_mbs_only) streams only when changing size."""
     r = unescape(nal[1:])
     bs, w = Bits(r), BitW()
     profile = bs.u(8)
@@ -99,16 +100,37 @@ def rewrite_sps(nal, log2_fn, poc_type, log2_poc=None):
         if bs.u(1):
             raise NotImplementedError("SPS scaling matrices")
         w.u(1, 0)
-    bs.ue()
-    w.ue(log2_fn - 4)
+    fn = bs.ue() + 4
+    w.ue((log2_fn or fn) - 4)
     old = bs.ue()
-    if old == 0:
-        bs.ue()
-    elif old == 1:
+    old_lp = bs.ue() + 4 if old == 0 else None
+    if old == 1:
         raise NotImplementedError("poc_type 1")
-    w.ue(poc_type)
-    if poc_type == 0:
-        w.ue(log2_poc - 4)
+    pt, lp = (old, old_lp) if poc_type is None else (poc_type, log2_poc)
+    w.ue(pt)
+    if pt == 0:
+        w.ue(lp - 4)
+    w.ue(bs.ue()); w.u(1, bs.u(1))           # max_num_ref_frames, gaps_allowed
+    wmb, hmu = bs.ue() + 1, bs.ue() + 1
+    fmo = bs.u(1)
+    mbaff = 0 if fmo else bs.u(1)
+    d8 = bs.u(1)
+    crop = [bs.ue() for _ in range(4)] if bs.u(1) else None
+    if size:
+        if not fmo:
+            raise NotImplementedError("resize of interlaced SPS")
+        pw, ph = size
+        wmb, hmu = (pw + 15) // 16, (ph + 15) // 16
+        crop = [0, (wmb * 16 - pw) // 2, 0, (hmu * 16 - ph) // 2]
+        crop = crop if any(crop) else None
+    w.ue(wmb - 1); w.ue(hmu - 1); w.u(1, fmo)
+    if not fmo:
+        w.u(1, mbaff)
+    w.u(1, d8)
+    w.u(1, 1 if crop else 0)
+    if crop:
+        for c in crop:
+            w.ue(c)
     stop = _stop_bit(r)
     while bs.i < stop:
         w.u(1, bs.u(1))

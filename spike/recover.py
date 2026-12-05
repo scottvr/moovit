@@ -74,16 +74,27 @@ def sps_pps_for(params, w, h, tmp):
 
 
 BAD = re.compile(r"error|conceal|unavailable|corrupt|invalid|mmco|reference", re.I)
+CONCEAL = re.compile(r"concealing|corrupt decoded frame", re.I)
+CONCEAL_N = re.compile(r"concealing (\d+) DC")
+
+
+def decode_report(stream, tmp):
+    """(hard_errors, concealments) from decoding `stream`. Concealment is logged at info level:
+    a too-tall grid decodes cleanly, then conceals the rows the slice never reached. With
+    err_detect=aggressive, CAVLC also flags bits left over after the last macroblock (too-short
+    grid); CABAC termination is not checked by ffmpeg at all, see refine_height()."""
+    path = os.path.join(tmp, "probe.h264")
+    open(path, "wb").write(stream)
+    r = subprocess.run(["ffmpeg", "-v", "info", "-err_detect", "aggressive", "-f", "h264", "-i",
+                        path, "-f", "null", "-"], capture_output=True, text=True)
+    bad = [l for l in r.stderr.splitlines() if BAD.search(l)]
+    conceal = sum(1 for l in bad if CONCEAL.search(l))
+    decode_report.concealed_mbs = [int(m.group(1)) for l in bad for m in [CONCEAL_N.search(l)] if m]
+    return len(bad) - conceal + (r.returncode != 0), conceal
 
 
 def decode_errors(stream, tmp):
-    """Count decoder complaints. Concealment is logged at info level, not error: a too-tall
-    candidate decodes cleanly, then silently conceals the macroblocks the slice never reached."""
-    path = os.path.join(tmp, "probe.h264")
-    open(path, "wb").write(stream)
-    r = subprocess.run(["ffmpeg", "-v", "info", "-f", "h264", "-i", path, "-f", "null", "-"],
-                       capture_output=True, text=True)
-    return sum(1 for l in r.stderr.splitlines() if BAD.search(l)) + (r.returncode != 0)
+    return sum(decode_report(stream, tmp))
 
 
 def adts(frame, aot, sri, ch):
@@ -96,11 +107,43 @@ def grid(w, h):
     return (w + 15) // 16, (h + 15) // 16
 
 
+COMMON_SIZES = {r for r in RES if r != (1920, 1088)}
+
+
+def infer_crop(sps, pps, body, w, h, tmp, frames=4):
+    """x264 pads a picture up to the MB grid by repeating the last real row/column, so the
+    padding shows up as a trailing run of (near-)identical rows/columns. Returns (crop_w, crop_h),
+    each < 16: the largest crops consistent with the pixels. Flat content at the edge makes the
+    block longer than the true padding, so the caller picks within the range."""
+    import numpy as np
+    path = os.path.join(tmp, "crop.h264")
+    open(path, "wb").write(annexb([sps, pps]) + body)
+    r = subprocess.run(["ffmpeg", "-v", "error", "-f", "h264", "-i", path, "-frames:v", str(frames),
+                        "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True)
+    y = np.frombuffer(r.stdout, np.uint8)
+    n = len(y) // (w * h)
+    if n == 0:
+        return 0, 0
+    y = y[:n * w * h].reshape(n, h, w).astype(np.int16)
+    row = np.abs(np.diff(y, axis=1)).mean(axis=(0, 2))   # row i+1 vs row i
+    col = np.abs(np.diff(y, axis=2)).mean(axis=(0, 1))
+
+    def block(d):
+        # padded rows are exact copies of each other; the first one differs from the last real
+        # row only by coding noise. Identical block = run of ~zero diffs + 1 (it may include the
+        # last real row); 4:2:0 crops come in steps of 2, so round down to even.
+        k = 0
+        while k < 15 and d[len(d) - 1 - k] <= 0.5:
+            k += 1
+        return min(k + 1, 15) // 2 * 2 if k else 0
+    return block(col), block(row)
+
+
 def choose_parameter_sets(vid, force=False):
     """Returns (sps, pps, description). Order: in-band sets > x264-SEI regeneration with a
     modern x264 > the same with frame_num/POC widths fixed for old x264 builds. Refuses rather
     than returning sets that do not decode cleanly."""
-    body = annexb([n for au in vid[:8] for n in nals(au)])
+    body = annexb([n for au in vid[:4] for n in nals(au)])
     inband = {t: n for au in vid[:8] for n in nals(au) for t in (7, 8) if n[0] & 31 == t}
     with tempfile.TemporaryDirectory() as tmp:
         if 7 in inband and 8 in inband:
@@ -115,26 +158,70 @@ def choose_parameter_sets(vid, force=False):
         rc = opts.get("rc", "crf")
         init_qp = int(float(opts["qp"])) if rc == "cqp" else int(float(opts["crf"])) if rc == "crf" else 26
         print("x264-params:", params, "| pic_init_qp", init_qp)
-        dummies, seen = [], set()
-        for w, h in RES:
-            if grid(w, h) in seen:
-                continue
-            seen.add(grid(w, h))
-            sp = sps_pps_for(params, w, h, tmp)
-            if sp:
-                dummies.append((w, h, sp[0], rewrite_pps_qp(sp[1], init_qp)))
+        base = sps_pps_for(params, 1920, 1080, tmp)  # one dummy; geometry is rewritten per trial
+        base = (base[0], rewrite_pps_qp(base[1], init_qp))
+
+        def trial(w, h, fix):
+            sps = fix(rewrite_sps(base[0], size=(w, h)))
+            return decode_report(annexb([sps, base[1]]) + body, tmp), sps, base[1]
 
         def search(fix):
-            best = None
-            for w, h, sps, pps in dummies:
-                sps = fix(sps)
-                err = decode_errors(annexb([sps, pps]) + body, tmp)
-                # too-tall grids conceal (caught); too-short ones end the slice early *silently*
-                # (CABAC stops at the last MB row), so prefer the largest error-free grid.
+            best, seen = None, set()
+            for w, h in RES:
+                if grid(w, h) in seen:
+                    continue
+                seen.add(grid(w, h))
+                t = trial(w, h, fix)
+                if not t:
+                    continue
+                err = sum(t[0])
+                # too-tall grids conceal (caught); too-short CABAC grids end the slice early
+                # *silently*, so prefer the largest error-free grid, then refine_height().
                 key = (err, -grid(w, h)[0] * grid(w, h)[1])
                 if best is None or key < best[0]:
-                    best = (key, w, h, sps, pps)
+                    best = (key, w, h, t[1], t[2])
+            if best and best[0][0]:
+                best = sweep_width(fix) or best
+            return refine_height(best, fix) if best and best[0][0] == 0 else best
+
+        idr = annexb(nals(next(au for au in vid if any(n[0] & 31 == 5 for n in nals(au)))))
+
+        def exact_rows(w, fix, tall_rows=136):
+            """Decode only the IDR at a deliberately too-tall height. With the right width the slice
+            data fills exactly the true number of MB rows and the rest is concealed, so
+            decoded MBs = width_mbs * true_rows. Wrong widths fail hard or leave a non-multiple."""
+            wmb = (w + 15) // 16
+            sps = fix(rewrite_sps(base[0], size=(wmb * 16, tall_rows * 16)))
+            hard, _ = decode_report(annexb([sps, base[1]]) + idr, tmp)
+            cm = decode_report.concealed_mbs
+            if hard or not cm:
+                return None
+            decoded = wmb * tall_rows - cm[0]
+            return decoded // wmb if decoded > 0 and decoded % wmb == 0 else None
+
+        def refine_height(best, fix):
+            key, w, h, sps, pps = best
+            rows = exact_rows(w, fix)
+            if rows and rows != (h + 15) // 16:
+                h = rows * 16
+                t = trial(w, h, fix)
+                if t and sum(t[0]) == 0:
+                    return (0, -grid(w, h)[0] * rows), w, h, t[1], t[2]
             return best
+
+        def sweep_width(fix):
+            """No listed resolution decodes: try every width with exact_rows()."""
+            found = []
+            for wmb in range(4, 241):
+                rows = exact_rows(wmb * 16, fix)
+                if rows:
+                    found.append((wmb * rows, wmb, rows))
+            if not found:
+                return None
+            _, wmb, rows = max(found)
+            print(f"width sweep: {wmb * 16}x{rows * 16} coded ({len(found)} width(s) consistent)")
+            t = trial(wmb * 16, rows * 16, fix)
+            return ((sum(t[0]), 0), wmb * 16, rows * 16, t[1], t[2]) if t else None
 
         best = search(lambda sps: sps)
         how = f"regenerated from x264 SEI with local x264, {best[1]}x{best[2]}"
@@ -142,7 +229,7 @@ def choose_parameter_sets(vid, force=False):
             # Old x264 builds chose other frame_num / POC widths. frame_num width is read off the
             # bitstream; POC type and lsb width are searched.
             slices = [next(n for n in nals(au) if n[0] & 31 in (1, 5)) for au in vid]
-            fn = frame_num_bits(slices, parse_sps(dummies[0][2])["sep_colour"])
+            fn = frame_num_bits(slices, parse_sps(base[0])["sep_colour"])
             print(f"modern x264 headers fail ({best[0][0]} decoder complaints); frame_num width "
                   f"from bitstream: {fn}; searching POC fields")
             for poc_type, lp in [(2, None)] + [(0, m) for m in range(4, 17)]:
@@ -155,6 +242,24 @@ def choose_parameter_sets(vid, force=False):
                            f"(frame_num {fn} bits, poc_type {poc_type}"
                            + (f", poc lsb {lp} bits" if lp else "") + f"), {cand[1]}x{cand[2]}")
                     break
+        if best[0][0] == 0 and (best[1], best[2]) not in RES:
+            bw, bh = infer_crop(best[3], best[4], body, best[1], best[2], tmp)
+            # Every even crop up to the padding block is consistent with the pixels, but x264's
+            # padding is not always visible after coding (psy tuning texturizes it). Preference:
+            # common size within the evidence > common size within one MB (prior only) > block.
+            def crops(mw, mh):
+                return [(best[1] - cw, best[2] - ch) for ch in range(0, mh + 1, 2) for cw in range(0, mw + 1, 2)]
+            ev = [c for c in crops(bw, bh) if c in COMMON_SIZES]
+            pr = [c for c in crops(14, 14) if c in COMMON_SIZES]
+            if ev:
+                (w2, h2), why = ev[0], f"common size within padding evidence {bw}x{bh} px"
+            elif pr:
+                (w2, h2), why = pr[0], "common-size prior only; padding not visible"
+            else:
+                (w2, h2), why = (best[1] - bw, best[2] - bh), f"padding evidence {bw}x{bh} px"
+            if (w2, h2) != (best[1], best[2]):
+                best = (best[0], w2, h2, rewrite_sps(best[3], size=(w2, h2)), best[4])
+            how += f"; display size {w2}x{h2} INFERRED ({why})"
         if best[0][0] and not force:
             raise SystemExit(f"REFUSING: best candidate still has {best[0][0]} decoder complaints; "
                              "output would be garbage (pass --force to write it anyway)")

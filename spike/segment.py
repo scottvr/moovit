@@ -149,7 +149,7 @@ class AacOracle:
 
 def audio_regions(buf, start, end, want=40):
     """Video-only walk: the non-video gaps between access units, before any audio config is known."""
-    regs, pos = [], start
+    regs, pos, end = [], start, min(end, len(buf))
     while pos < end and len(regs) < want:
         if au_start(buf, pos, end):
             e = take_au(buf, pos, end)
@@ -205,6 +205,7 @@ def find_mdat(buf):
 
 def segment(buf, start, end, oracle):
     """Yield (kind, offset, size) tiles. kind in {'V','A','?'}."""
+    end = min(end, len(buf))
     pos = start
     while pos < end:
         if au_start(buf, pos, end):
