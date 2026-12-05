@@ -133,6 +133,7 @@ Contributions of `moovit scan` output from healthy clips are welcome.
 |---|---|---|
 | x264 (any front end: FFmpeg, HandBrake, OBS, x264 CLI) | full settings string in the first frame | **verified**, builds from 2010 to 2024 |
 | x265 | full settings string in the first frame | expected; HEVC support planned |
+| Microsoft Media Foundation H.264 encoder (Windows Snipping Tool, Game Bar, Clipchamp, …) | settings SEI with resolution, entropy mode and reference count (CAVLC variant) | reported by [ntrnghia/recover-mp4](https://github.com/ntrnghia/recover-mp4) |
 | AV1 encoders (libaom, SVT-AV1, rav1e) | codec configuration repeated in the stream at keyframes | expected |
 | VP9 (libvpx) | frame size in every frame header | expected |
 | Xvid, DivX, FFmpeg `mpeg4` (MPEG-4 Part 2) | version string (`XviD…`, `DivX…`, `Lavc…`) | expected; mostly in AVI files |
@@ -147,6 +148,9 @@ settings string. Other landmarks may exist:
 | landmark | where it is expected | status |
 |---|---|---|
 | H.264/HEVC headers repeated before every keyframe | IP cameras, dashcams, security recorders (built for streaming) | handled when present; which consumer devices do this is to check |
+| codec configuration and per-sample sizes written ahead of the media | GoPro (H.264 and HEVC modes) | reported by [Cinesalve](https://github.com/LucideLarp/cinesalve) |
+| a complete recovery index written into the recording every few seconds | iPhone, iPad (iOS) | reported by Cinesalve; to check with our own clips |
+| per-sample sizes written ahead of the media | BlackVue dashcams | reported by Cinesalve |
 | telemetry tracks interleaved with the video (GPMF) | GoPro | expected; extra landmarks for the frame walker |
 | flight/telemetry data track | DJI drones | expected; format to check |
 | vendor boxes before the `mdat` (`uuid`, XMP, profile boxes) | some cameras | to check per vendor |

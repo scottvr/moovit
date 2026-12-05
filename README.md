@@ -4,9 +4,9 @@ Make truncated or moov-less MP4 files playable, **without a reference file** whe
 allows it.
 
 When a recording or download dies before the MP4 index (the `moov` atom) is written, the audio and
-video are still in the file, but nothing says where each frame starts or how to decode it. Today's
-open tools (untrunc and its forks) need a healthy "reference" file from the same source. moovit
-reconstructs what the reference would have supplied from the broken file itself:
+video are still in the file, but nothing says where each frame starts or how to decode it. The most
+widely used open tools (untrunc and its forks) need a healthy "reference" file from the same source.
+moovit reconstructs what the reference would have supplied from the broken file itself:
 
 - frame boundaries
 - codec configuration
@@ -14,7 +14,7 @@ reconstructs what the reference would have supplied from the broken file itself:
 - timing
 
 [How it works](docs/HOW-IT-WORKS.md) explains what survives in a broken file, how moovit uses it,
-and what no tool can recover.
+and what no tool can recover. [Related work](docs/RELATED-WORK.md) surveys other tools and research.
 
 **Status: early prototype.** H.264 + AAC files from x264 recover frame-exact in testing. See
 [FINDINGS.md](FINDINGS.md) for what works and what doesn't yet, and [ROADMAP.md](ROADMAP.md) for

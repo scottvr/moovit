@@ -131,8 +131,10 @@ an entry in the waypoint table.
   define and measure this search for H.264: 10 "core" SPS/PPS fields, a prevalence-ranked dictionary
   built from ~48K videos, a byte-statistics classifier for CABAC vs CAVLC (AUC 0.97–0.98), FFmpeg
   error messages used to prune the search (width set to one MB: "left block unavailable" means only the
-  width is wrong), and 11.3 decoding trials per video on average. Reimplement it as the baseline, then
-  add what moovit has that it lacks: frame_num width read off the bitstream, exact height from
+  width is wrong), and 11.3 decoding trials per video on average. **The method is the subject of a pending US
+  patent application (US 2023/0319280 A1; see docs/RELATED-WORK.md).** Do not reimplement its
+  dictionary, entropy-mode classifier or dictionary-update steps without a decision on that first.
+  Its published measurements are still useful as a comparison point. moovit's own additions: frame_num width read off the bitstream, exact height from
   concealment counts, x264/x265 settings strings, and multi-frame checks (frame_num/POC continuity
   across P/B frames, not only the first I frame).
 - **ML component A: parameter ranker.** Byte statistics and early slice headers → likely encoder
@@ -148,14 +150,36 @@ an entry in the waypoint table.
 **Exit:** no-SEI files from devices *not* in the profile DB recover, with a reported confidence that is calibrated against the scoreboard.
 
 ## B Benchmark (parallel track; grows out of the M0 scoreboard)
-An open, reproducible benchmark for MP4 recovery tools. None exists for this niche.
+An open, reproducible, vendor-neutral benchmark for MP4 recovery tools. None exists for this niche.
+- **Evidence tracks**, so tools are compared on equal information:
+
+  | track | available to the tool |
+  |---|---|
+  | R0 | `mdat` only |
+  | R1 | `mdat` plus surviving container boxes (`ftyp`, vendor boxes, partial indexes) |
+  | R2 | the encoder family is known |
+  | R3 | the device and recording settings are known |
+  | R4 | an imperfect reference file (same device, different settings) |
+  | R5 | a matching reference file |
+  | R6 | payload corruption in addition to metadata loss |
+
+- **Control:** in R0–R3 the healthy originals stay hidden from the tool under test, so the benchmark
+  measures inference, not a header library that already contains the answer.
+- **Deterministic corruption recipes** published with the corpus, so anyone can regenerate every
+  broken file from the healthy ones.
 - **Test set:** crash-simulated files with ground truth (healthy originals), across encoders, devices,
   cut points, padding and real crashes (OBS kill, phone power loss). Only shareable files.
-- **Tools:** moovit, untrunc forks, other open tools, and commercial tools (Treasured, Wondershare,
-  Stellar, …) run as an ordinary customer would run them.
+- **Tools:** moovit, untrunc forks, ntrnghia/recover-mp4, basinski, and commercial tools (see
+  docs/RELATED-WORK.md) run as an ordinary customer would run them.
 - **Measured, not claimed:**
+  - video and audio sample-boundary precision and recall
+  - percentage of the original encoded payload recovered
   - frames recovered, exact vs. damaged (framemd5 against the original)
-  - timing error and A/V sync
+  - presentation-order accuracy
+  - timing error, A/V sync and drift
+  - metadata accuracy (resolution, crop, frame rate, sample rate, channels)
+  - false recovery rate: output written that is wrong
+  - accuracy of the tool's own confidence or provenance claims
   - whether a reference file is needed, and how close a match it must be
   - claims made by the tool or its marketing, checked against the result
   - run time, memory, price, license, and whether files leave the machine (uploads to a service)
@@ -169,6 +193,8 @@ result was produced. Much of moovit already fits; to make it explicit:
   report and new `moov`, plus input and output hashes.
 - **Reproducible report:** tool version, every decision with its provenance tag, the candidates tried
   and rejected, so a second examiner can rerun and get the same result.
+- **Align with forensic practice:** SWGDE's "Fundamentals of H.264 Coded Video for Examiners" and
+  related best-practice documents; talk to examiners about what a report must contain.
 - **Fragments without an `mdat` header:** start the frame walker at an arbitrary offset (carved
   blocks, the paper's setting), not only at the start of an `mdat`.
 
