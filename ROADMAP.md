@@ -67,6 +67,10 @@ Every failure is reported as such, never as silent garbage.
   - no x264 binary needed
   - no GPL entanglement from shelling out to x264
   - it can match *old* x264 behaviour, selected by the core version in the same SEI
+- **Clean-room rule (x264 is GPL, moovit is LGPL).** Header syntax is written from the H.264 spec.
+  x264's version-specific *choices* (field widths, POC type, init QP and so on) are learned
+  black-box, by encoding with the historical x264 builds and observing the output, never by
+  porting x264 source. The x264 binaries are test fixtures only and are never shipped.
 - Validate field by field against the true avcC across the cross-version corpus from M0. This is
   required because on CAVLC streams a wrong field decodes cleanly with wrong pixels.
 - Resolution: search the macroblock grid directly instead of a fixed list. Cropping comes from priors and is flagged as guessed.

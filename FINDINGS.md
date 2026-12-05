@@ -45,7 +45,19 @@ recovered with zero ffmpeg warnings, and the video was frame-exact except for at
 Audio was identical except for the last frame at the cut, plus the priming frame(s) for fdk and HE-AAC (the edit list assumes ffmpeg-aac's 1024; fdk uses 2048, which is not knowable blind).
 
 **Caveats on these results:**
-- **Circular test.** Every test file was made by the *same* x264 build (core 165) that regenerates the SPS/PPS. Cross-version regeneration is **untested**. On CAVLC streams a wrong PPS field can decode cleanly but produce wrong pixels, so the next check must diff the true avcC against the regenerated one field by field.
+- **Cross-version x264** (`spike/xver.sh`, real x264 builds from 2010–2024, in-band SPS/PPS stripped):
+
+  | x264 build | core | SPS core fields | PPS | video frames |
+  |---|---|---|---|---|
+  | 2012, 2014, 2016, 2018, 2020, 2022, 2024 | 125–164 | identical | byte-identical | exact except at most 2 B-frames at the cut |
+  | 2010 | 96 | **differ**: `log2_max_frame_num` 9 vs 4, POC lsb width 10 vs 6, POC type 0 vs 2 (baseline) | byte-identical | **fail** (garbage or none) |
+
+  So regeneration with a modern x264 holds for roughly 2012 onward. Older builds need the
+  version-specific header choices (ROADMAP M2), or a search over those few field widths. The 2010
+  failure is detectable (every candidate decodes with errors), but the spike still writes a file
+  instead of refusing; that must change.
+- **In-band parameter sets.** Some muxing paths (e.g. `ffmpeg -i raw.264 -c copy out.mp4`) keep SPS/PPS
+  inside the first sample. The recovery should detect and use them directly.
 - **Synthetic audio.** All test audio was noise. Speech, silence and quiet mono are untested.
 - **Frame rate.** Timing is only approximate: two 30 fps sources came out as 29.97 (the ratio is too noisy on 12 s clips). framemd5 does not check timestamps.
 - **A real failure.** `wtffmpeg3_converted.mp4` (720p, video-only) produced invalid AUs ("Invalid NAL unit size"). Not yet diagnosed.
