@@ -363,7 +363,7 @@ slice-header syntax, so H5 cannot separate the two: each 8-bit candidate is sear
 10-bit sibling of the same preset/tune, and at every size of H7 both are tried. Recorded as
 `video.bit_depth` (*verified* when both depths were available and only one decoded). Without this, a
 10-bit file ran the full width sweep for every 8-bit candidate before refusing (stopped after 20
-minutes in testing). First published: BITDEPTH-COMMIT.
+minutes in testing). First published: 6b24756.
 
 ### H4a. Candidate cache (first published 478d93c)
 The candidates of H4 are cached in `~/.cache/moovit` (or `$MOOVIT_CACHE`), keyed by the libx265 build
