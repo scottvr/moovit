@@ -7,8 +7,9 @@ published" gives the commit in which the method first appeared in this repositor
 (https://github.com/scottvr/moovit); the commit date is the publication date.
 
 Notation: offsets are byte offsets into the input file. "The decoder" is FFmpeg's libavcodec, invoked
-through PyAV (audio) or the `ffmpeg` command line (video). H.264 syntax element names follow ITU-T
-H.264; AAC names follow ISO/IEC 14496-3.
+through PyAV (audio) or the `ffmpeg` command line (video); for HEVC geometry and header checks,
+libde265's `dec265` command line (section H). H.264 syntax element names follow ITU-T H.264, HEVC
+names ITU-T H.265; AAC names follow ISO/IEC 14496-3.
 
 ---
 
@@ -18,7 +19,9 @@ H.264; AAC names follow ISO/IEC 14496-3.
 Walk top-level boxes from offset 0 (32-bit size + type; size 1 means a 64-bit size follows; size 0 means
 "to end of file"). The first box of type `mdat` gives the media start (after its header) and end
 (`min(file length, box start + size)`, or file length if size is 0 or overruns). A truncated file
-usually claims an `mdat` size beyond its end; the end is clamped to the bytes present.
+usually claims an `mdat` size beyond its end; the end is clamped to the bytes present. A file copied
+while FFmpeg is still writing it has `mdat` size 0 (FFmpeg fills the size in at the end); tested with
+a 10-bit HEVC + AAC encode in progress (FINDINGS.md).
 Failure: no `mdat` header → refuse (a raw scan without a header is planned for forensic fragments).
 *Code:* `segment.find_mdat`. *First published:* 93f2f43.
 

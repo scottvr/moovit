@@ -19,6 +19,10 @@ crashes, the battery dies or the download stops early, the `mdat` is mostly inta
 never written. Players refuse the file: the frames are there, but nothing says where they are or how to
 decode them.
 
+A file that is still being written looks the same: until the recorder finishes, the `mdat`'s size
+field holds 0, which the MP4 standard reads as "runs to the end of the file". moovit treats a copy of
+such a file like any other truncated one.
+
 (Files written with `-movflags +faststart` put the `moov` first. Truncating those loses frames from the
 end, not the index, and most players cope.)
 
@@ -33,8 +37,10 @@ Even with no index, the `mdat` is far from random:
 - **Audio frames have no sync marker** in MP4 (unlike `.aac` files, which use ADTS headers). But an AAC
   decoder accepts a frame only if it ends exactly at the frame's real end marker, so the decoder itself
   finds the boundary.
-- **Many encoders leave notes.** x264 and x265 write their complete settings as a text string inside
-  the first frame. Some streams also carry the codec headers (H.264 SPS/PPS) inline.
+- **Many encoders leave notes.** x264 writes its complete settings as a text string inside the
+  first frame. x265 writes one too, but when FFmpeg puts x265 video into an MP4 the string goes into
+  the index, and is lost with it. Some streams also carry the codec headers (H.264 SPS/PPS, HEVC
+  VPS/SPS/PPS) inline.
 - **Counters and checks are built into the codecs.** Frame numbers count up by exactly one per
   reference frame, picture order counts follow the group-of-pictures pattern, and a correctly
   configured decoder consumes each slice exactly to its last bit. These act like implicit checksums: a
@@ -74,6 +80,14 @@ gets them from the best available source, in this order:
    moovit reads one width straight off the bitstream and tries the few possible values of the other,
    keeping the combination that decodes cleanly.
 
+**HEVC** (H.265) works the same way with one difference: FFmpeg-made x265 files carry no settings
+notes in the stream. Instead, moovit asks x265 itself what headers each of its presets and tunes
+produces (at 8 and 10 bits), discards those whose rules contradict the first keyframe, reads the
+picture height in block rows straight from that keyframe, and finds the exact size by decoding with
+libde265, a decoder that reports the errors FFmpeg's HEVC decoder stays silent about. Finally every
+candidate that decodes cleanly at that size is compared by the pictures it produces (see the next
+section for why).
+
 Planned sources (see [ROADMAP.md](../ROADMAP.md)): a healthy reference file (like untrunc), a shared
 database of known device settings, and a decoder-checked search ranked by a learned model for
 encoders that leave no notes.
@@ -103,6 +117,13 @@ report says so instead of hiding it:
   a flat edge (a black background, say) fills the whole last block row, the true edge cannot be seen,
   and moovit crops nothing rather than cut off real picture. Either way the size is labelled
   inferred, and `--size` sets it.
+- **Some encoder settings that only change the picture.** A decoder checks the *syntax* of every
+  frame, but some header settings (for example how strongly the deblocking filter smooths block edges)
+  change only the resulting pixels, never the syntax. x265's `animation` tune differs from its default
+  in exactly such a setting: both decode cleanly, and only one gives the original picture. moovit
+  compares the pictures every clean candidate produces; when they differ, the headers are reported as
+  `inferred` with the alternatives listed, and `--x265` picks one. Telling them apart without being
+  told needs a judgement of which picture looks like the original, which is future work.
 - **Frames cut off at the end.** The last partial frame of a truncated file is gone.
 
 A tool that claims to recover these exactly without outside information is guessing.
@@ -114,13 +135,16 @@ Every recovered value is tagged with how it was obtained:
 | tag | meaning | example |
 |---|---|---|
 | `given` | you supplied it | `--fps 60` |
-| `verified` | the decoder confirmed it | resolution |
+| `verified` | the decoder confirmed it, and no alternative also passes | resolution |
 | `derived` | read directly off the bitstream | counter widths, channel count |
 | `estimated` | measured, but noisy | fps from the A/V frame ratio |
 | `inferred` | heuristic plus a prior | display crop |
 | `guessed` | default, no evidence | fps of a video-only file |
 
-If a recovery looks wrong (wrong speed, audio drift, black bars), the `estimated`, `inferred` and
+For codec headers, `verified` means every candidate that decodes cleanly gives the same picture; a
+clean decode alone only shows the syntax is right.
+
+If a recovery looks wrong (wrong speed, audio drift, black bars, smeared or blocky picture), the `estimated`, `inferred` and
 `guessed` values are where to look, and the matching command-line option is how to correct them.
 
 moovit prints this report after every recovery and writes it to `report.json` next to the output,
@@ -138,7 +162,7 @@ Contributions of `moovit scan` output from healthy clips are welcome.
 | encoder | leaves behind | status |
 |---|---|---|
 | x264 (any front end: FFmpeg, HandBrake, OBS, x264 CLI) | full settings string in the first frame | **verified**, builds from 2010 to 2024 |
-| x265 via FFmpeg into MP4 (FFmpeg, HandBrake) | nothing: the settings string goes into the `moov` and is lost with it. Its preset defaults still reproduce the headers. | **verified** (x265 4.1); recovered by preset search |
+| x265 via FFmpeg into MP4 (FFmpeg, HandBrake) | nothing: the settings string goes into the `moov` and is lost with it. Its preset and tune defaults still reproduce the headers. | **verified** (x265 4.1 and 4.2, 8- and 10-bit); recovered by preset search |
 | x265 CLI raw output | full settings string in the first frame | expected |
 | Microsoft Media Foundation H.264 encoder (Windows Snipping Tool, Game Bar, Clipchamp, …) | settings SEI with resolution, entropy mode and reference count (CAVLC variant) | reported by [ntrnghia/recover-mp4](https://github.com/ntrnghia/recover-mp4) |
 | AV1 encoders (libaom, SVT-AV1, rav1e) | codec configuration repeated in the stream at keyframes | expected |

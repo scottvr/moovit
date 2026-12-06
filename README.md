@@ -37,7 +37,9 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 
 Recovery refuses rather than writing a file that does not decode cleanly (`--force` overrides). When a
 value cannot be known from the bytes (frame rate of a video-only file, 44.1 vs 48 kHz for audio-only),
-the output says it was guessed; `--fps`, `--sample-rate` and `--size` supply it.
+the output says it was guessed; `--fps`, `--sample-rate` and `--size` supply it. For HEVC files,
+`--x265 PRESET[/TUNE]` (e.g. `medium/animation`) says which x265 settings made the file, when several
+decode cleanly but give different pictures.
 
 Every recovery prints a report and writes `outdir/report.json`: each recovered value with how it was
 obtained (`given`, `verified`, `derived`, `estimated`, `inferred` or `guessed`) and where from, plus
@@ -46,8 +48,11 @@ look at if the result plays wrong.
 
 What works today: H.264 (x264-encoded, 2010 onward, or any stream carrying in-band SPS/PPS) with AAC
 (LC or HE), in MP4, truncated anywhere, with the moov missing, plus audio-only and video-only files.
-Resolution is found without a list of candidates. HEVC (H.265) from x265 (FFmpeg/HandBrake MP4s,
-which carry no settings string in the stream) recovers by searching x265's preset defaults.
+Resolution is found without a list of candidates. HEVC (H.265) from x265, 8- and 10-bit
+(FFmpeg/HandBrake MP4s, which carry no settings string in the stream), recovers by searching x265's
+preset and tune defaults; the generated candidates are cached in `~/.cache/moovit` (override with
+`MOOVIT_CACHE`) per libx265 build, so only the first HEVC recovery on a machine is slow. Files that
+were still being written when the copy was made (the `mdat` size not yet filled in) recover too.
 
 For developers, `dev/e2e.sh healthy.mp4 workdir/ 0.6` simulates a crash at 60%, recovers blind and
 compares the decoded frames with the original. `dev/score.py` scores frame-boundary detection

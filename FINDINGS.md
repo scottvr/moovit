@@ -148,8 +148,10 @@ and `hvc1`/`hvcC` output.
 - **10-bit HEVC** (METHODS H4b): candidates at both depths. Before this, a 10-bit file was refused
   only after a very long search.
 
-Not yet: x265 settings SEI when it *is* in the stream (raw x265 CLI output); 10-bit; non-x265 HEVC
-(phones), which is M4/M5 territory.
+Not yet: x265 settings SEI when it *is* in the stream (raw x265 CLI output); 4:2:2/4:4:4 and 12-bit;
+custom `-x265-params` beyond the presets and tunes (the planned field-level search); non-x265 HEVC
+(phones), which is M4/M5 territory. Speed: the first HEVC recovery on a machine generates ~100 x265
+header samples (then cached); each geometry check is a `dec265` process (~25 ms).
 
 ## Resolution and crop, without a candidate list
 - **Width and height:** decode only the IDR at a deliberately too-tall height. With the right width, the
@@ -172,7 +174,7 @@ Not yet: x265 settings SEI when it *is* in the stream (raw x265 CLI output); 10-
   by what follows them, and no mislabel appeared in the one-hour test, but a general backtrack on a
   burst of unknown bytes is not implemented.
 - **Edit lists.** Audio priming is assumed to be 1024 samples (ffmpeg-aac); fdk-aac and HE-AAC differ.
-- HEVC; encoders without an options SEI; real speech/music audio; fragmented MP4.
+- Encoders without an options SEI (beyond x265's presets); real speech/music audio; fragmented MP4.
 
 ## Known gaps / where learning *might* still earn a place
 1. **Non-x264 encoders** (phones, cameras, NVENC/VideoToolbox) don't write the options SEI, so SPS/PPS
@@ -180,15 +182,19 @@ Not yet: x265 settings SEI when it *is* in the stream (raw x265 CLI output); 10-
    learned prior over (device → likely params) could rank that search.
 2. **Video-only files**: with no audio there is nothing to estimate fps from. The spike defaults to 30.
 3. **Corrupt regions** (not just truncation): the resync is a naive byte scan.
-4. **Other codecs**: HEVC is similar (length-prefixed NALs, and x265 writes an options SEI too). Opus and AC-3 have other framing.
+4. **Other codecs**: HEVC is done for x265 (section above). Opus and AC-3 have other framing.
 5. Not handled yet:
    - fragmented MP4 (easier: moofs index themselves)
    - 64-bit mdat headers
    - SPS/PPS scaling matrices
    - `poc_type` 1
    - interlaced input
-   - resolutions outside the candidate list (it should search the MB grid)
-6. **Speed**: the pure-Python bit parsing and per-candidate ffmpeg calls are fine for a spike. A real tool wants C/Rust or libav bindings.
+6. **Speed**: the pure-Python bit parsing and per-candidate ffmpeg/dec265 processes are fine for a
+   prototype. Planned: libde265 called in-process, and a field-level HEVC header search that solves the
+   geometry once per group of equivalent headers.
+7. **Reconstruction-only header fields** (deblocking offsets, chroma QP offsets): a clean decode cannot
+   tell them apart; deciding between the resulting pictures needs a picture-plausibility judgement.
+   This is a concrete, measurable place for the M5 scorer.
 
 ## Prior art
 See [docs/RELATED-WORK.md](docs/RELATED-WORK.md). An earlier version of this section said no open

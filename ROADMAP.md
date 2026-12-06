@@ -15,6 +15,7 @@ that motivated it.
                          config providers, tried in order of confidence:
                            0 in-band       SPS/PPS carried in the stream itself
                            1 encoder-sei   x264/x265 options string → SPS/PPS(/VPS)
+                           1b encoder-defaults  x265 preset/tune headers, searched (no string in stream)
                            2 reference     healthy file from same source (untrunc-compatible)
                            3 profile       known device settings DB (contributed from healthy clips)
                            4 search        decoder-checked parameter search, optionally ML-ranked
@@ -102,8 +103,18 @@ Every failure is reported as such, never as silent garbage.
 - ~~First real test: `corpus/synthetic_crash.mp4`.~~ Done: blind, frame-exact with `--size`.
 - Exit met: all three x265 corpus files frame-exact (two need `--size`, because their display crop
   is not visible in the pixels; the report flags it).
-- ~~hvcC regeneration~~ done via x265 preset defaults (FFmpeg-made MP4s carry no settings SEI in
-  the stream); still to do: the in-stream x265 SEI path, 10-bit, the other two x265 corpus files.
+- ~~hvcC regeneration~~ done via x265 preset and tune defaults (FFmpeg-made MP4s carry no settings
+  SEI in the stream), 8- and 10-bit, cached per libx265 build.
+- ~~Honest "verified"~~ done: candidates compared by decoded pixels; reordering excludes zerolatency;
+  `--x265` for the rest.
+- Next:
+  - **field-level header search**: survey which VPS/SPS/PPS fields vary across x265 presets, tunes
+    and versions; classify each as parse-affecting (a decoder can check it), reconstruction-only
+    (changes pixels only) or neutral (buffer sizes, VUI); search each class at the cheapest stage
+    that exercises it (no decode / keyframe / P-B frames); then a spec-based header writer for the
+    observed value ranges. Covers custom `-x265-params` and other x265 versions.
+  - libde265 in-process instead of one `dec265` process per check.
+  - the in-stream x265 settings SEI path (raw x265 CLI output).
 
 **Exit:** frame-exact recovery of the x265 files in the corpus.
 
