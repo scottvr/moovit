@@ -296,11 +296,13 @@ complaint, they are used (*derived*); the display size comes from the SPS confor
 ### H4. Header candidates from x265 presets
 FFmpeg-made x265 MP4s keep x265's settings SEI only in the `moov` (`hvcC`), so it is lost with it.
 Instead, for each x265 preset (medium, ultrafast, superfast, veryfast, faster, fast, slow, slower,
-veryslow, placebo) × tune (none, zerolatency, fastdecode), encode 2 frames of a flat 1920x1080 8-bit
+veryslow, placebo) × tune (none, zerolatency, fastdecode, grain, animation), encode 2 frames of a flat 1920x1080 8-bit
 4:2:0 source with FFmpeg's libx265 and keep the VPS/SPS/PPS. Identical header sets are merged (x265
 4.1 gives 5 distinct sets over the 10 presets without a tune: ultrafast; superfast;
 veryfast–slow; slower–veryslow; placebo). The rate setting needs no search: x265's PPS was identical
-for crf 18, 23, 28 and 35.
+for crf 18, 23, 28 and 35. Tunes `psnr` and `ssim` give the same headers as no tune; `grain` (SAO
+off) and `animation` give new ones (added after a `-preset faster -tune grain` file, tested by the
+project owner, matched no candidate).
 
 ### H5. Keyframe header consistency (no decode)
 For each candidate, parse the first slice segment header of the first IDR picture through to
@@ -329,7 +331,9 @@ Search, per surviving candidate, with checks run in parallel:
    from 64 to 8192 in MinCb steps;
 2. each keyframe hit must also decode the first 12 access units (P/B frames included) cleanly;
    keyframe-only matches that fail here are rejected (the wrong-preset candidates produced such
-   matches before H5 removed them).
+   matches before H5 removed them). After 8 such failures with no confirmed size the candidate is
+   dropped: a candidate that passes H5 by coincidence (e.g. superfast/zerolatency, SAO off, against a
+   grain-tuned file) otherwise yields thousands of keyframe-only matches.
 The first stage with a confirmed size wins. One confirmed size: `video.coded_size` *verified*;
 several: *inferred*, listed in the log. The SPS is rewritten with the coded size (bit-exact copy of
 every other field; a round trip of an unchanged SPS reproduces it byte for byte).
@@ -352,7 +356,8 @@ from the SPS, chroma format and bit depths from the SPS, `lengthSizeMinusOne` 3,
 for VPS, SPS and PPS with `array_completeness` 1.
 
 *Code:* `segment.detect_video_codec`, `segment.Codec`, `hevc.py`, `hevc_search.py`,
-`recover.choose_hevc`, `mp4mux.hvc1`. *First published:* 12cb8fd.
+`recover.choose_hevc`, `mp4mux.hvc1`. *First published:* 12cb8fd; grain/animation tunes and the
+confirmation cap in GRAIN-COMMIT.
 
 ## G. Test methods
 

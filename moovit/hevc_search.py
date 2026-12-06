@@ -17,7 +17,9 @@ from . import hevc
 
 PRESET_GROUPS_ORDER = ["medium", "ultrafast", "superfast", "veryfast", "faster", "fast", "slow",
                        "slower", "veryslow", "placebo"]
-TUNES = [None, "zerolatency", "fastdecode"]
+# psnr and ssim give the same headers as no tune; grain (SAO off) and animation give new ones
+TUNES = [None, "zerolatency", "fastdecode", "grain", "animation"]
+MAX_CONFIRM_FAILS = 8   # keyframe-only hits that fail on later frames before a candidate is dropped
 CONFIRM_AUS = 12
 WORKERS = max(2, (os.cpu_count() or 2))
 
@@ -127,7 +129,9 @@ def choose(vid, rep, res_list, tmp, size=None, log=print):
                     found.append(wh)
                 else:
                     rejected += 1
-            if found:
+                    if rejected >= MAX_CONFIRM_FAILS and not found:
+                        break       # a wrong candidate: its keyframe hits are coincidences
+            if found or rejected >= MAX_CONFIRM_FAILS:
                 break
         if not found:
             log(f"  x265 {names[0]}: no geometry decodes cleanly" +
