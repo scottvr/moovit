@@ -21,6 +21,7 @@ PRESET_GROUPS_ORDER = ["medium", "ultrafast", "superfast", "veryfast", "faster",
                        "slower", "veryslow", "placebo"]
 # psnr and ssim give the same headers as no tune; grain (SAO off) and animation give new ones
 TUNES = [None, "zerolatency", "fastdecode", "grain", "animation"]
+DEPTHS = [8, 10]         # bit depths; 10-bit candidates need a high-bit-depth libx265 build
 REORDER_AUS = 240        # access units examined for picture reordering
 MAX_CONFIRM_FAILS = 8   # keyframe-only hits that fail on later frames before a candidate is dropped
 CONFIRM_AUS = 12
@@ -64,7 +65,7 @@ def x265_version(tmp):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=s=64x64", "-frames:v", "1",
                     "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=0", "-f", "hevc", out],
                    capture_output=True)
-    m = re.search(rb"x265 \(build \d+\) - [0-9A-Za-z.+:-]+", open(out, "rb").read()) if os.path.exists(out) else None
+    m = re.search(rb"x265 \(build \d+\) - [0-9A-Za-z.+-]+[0-9A-Za-z]", open(out, "rb").read()) if os.path.exists(out) else None
     return m.group(0).decode() if m else "unknown"
 
 
@@ -72,7 +73,7 @@ def candidates(tmp, log=print):
     """Distinct x265 header sets, likeliest first, each with the presets/tunes that produce it. Cached
     per libx265 build (generating them takes ~50 encodes)."""
     ver = x265_version(tmp)
-    key = hashlib.sha256(json.dumps([ver, PRESET_GROUPS_ORDER, TUNES]).encode()).hexdigest()[:16]
+    key = hashlib.sha256(json.dumps([ver, PRESET_GROUPS_ORDER, TUNES, DEPTHS]).encode()).hexdigest()[:16]
     path = os.path.join(CACHE_DIR, f"x265-headers-{key}.json")
     if ver != "unknown" and os.path.exists(path):
         try:
@@ -82,16 +83,18 @@ def candidates(tmp, log=print):
             pass
     log(f"generating x265 header candidates for {ver} (presets x tunes; cached afterwards)...")
     seen = {}
-    for preset in PRESET_GROUPS_ORDER:
-        for tune in TUNES:
-            h = x265_headers(preset, tune, tmp)
-            if h is None:
-                continue
-            key = b"".join(h)
-            if key in seen:
-                seen[key][1].append(f"{preset}" + (f"/{tune}" if tune else ""))
-            else:
-                seen[key] = (h, [f"{preset}" + (f"/{tune}" if tune else "")])
+    for depth in DEPTHS:
+        for preset in PRESET_GROUPS_ORDER:
+            for tune in TUNES:
+                h = x265_headers(preset, tune, tmp, depth)
+                if h is None or hevc.parse_sps(h[1])["bit_depth_luma"] != depth:
+                    continue                    # e.g. an 8-bit-only libx265 build
+                name = preset + (f"/{tune}" if tune else "") + ("" if depth == 8 else f"@{depth}bit")
+                key = b"".join(h)
+                if key in seen:
+                    seen[key][1].append(name)
+                else:
+                    seen[key] = (h, [name])
     sets = list(seen.values())
     if ver != "unknown":
         try:
@@ -140,7 +143,17 @@ def choose(vid, rep, res_list, tmp, size=None, log=print, x265=None):
             raise SystemExit(f"--x265 {x265}: not among the generated candidates "
                              f"({', '.join(n for _, ns in cands for n in ns)})")
         cands = hit + [c for c in cands if c is not hit[0]]
-    for (vps, sps, pps), names in cands:
+    # bit depth does not change slice-header syntax, so each 8-bit candidate is searched together with
+    # its 10-bit sibling (same preset/tune): at every size both depths are tried
+    deep = {n.split("@")[0]: (h, ns) for h, ns in cands for n in ns if "@" in n}
+    first8 = [c for c in cands if "@" not in c[1][0]]
+    first8 += [c for c in cands if "@" in c[1][0] and not any(n.split("@")[0] in o[1]
+                                                                for o in first8 for n in c[1])]
+    for (vps, sps, pps), names in first8:
+        variants = [((vps, sps, pps), names)]
+        sib = next((deep[n] for n in names if n in deep), None)
+        if sib and sib[0] != (vps, sps, pps):
+            variants.append(sib)
         S, P = hevc.parse_sps(sps), hevc.parse_pps(pps)
         mcb, ctb = S["min_cb"], S["ctb"]
         try:
@@ -160,11 +173,16 @@ def choose(vid, rep, res_list, tmp, size=None, log=print, x265=None):
         sweep_w = [w for w in range(64, 8192 + 1, mcb) if w not in common_w]
 
         def clean(wh):
-            c, f = hevc.dec265_check([vps, hevc.rewrite_sps(sps, wh), pps], [key_au], tmp)
-            return c == 0 and f == 1
+            """index of the first variant (bit depth) whose keyframe decodes cleanly, or None"""
+            for i, ((v, s_, p_), _) in enumerate(variants):
+                c, f = hevc.dec265_check([v, hevc.rewrite_sps(s_, wh), p_], [key_au], tmp)
+                if c == 0 and f == 1:
+                    return i
+            return None
 
-        def confirm(wh):
-            c, f = hevc.dec265_check([vps, hevc.rewrite_sps(sps, wh), pps], vcl_first, tmp)
+        def confirm(wh, i):
+            (v, s_, p_), _ = variants[i]
+            c, f = hevc.dec265_check([v, hevc.rewrite_sps(s_, wh), p_], vcl_first, tmp)
             return c == 0 and f == len(vcl_first)
 
         # stage 1, keyframe only: common sizes, then every width at every height in the row band.
@@ -173,10 +191,10 @@ def choose(vid, rep, res_list, tmp, size=None, log=print, x265=None):
         stages = [[(w, h) for h in heights for w in common_w], [(w, h) for h in heights for w in sweep_w]]
         for stage in stages:
             with ThreadPoolExecutor(WORKERS) as ex:
-                hits = [wh for wh, good in zip(stage, ex.map(clean, stage)) if good]
-            for wh in hits:
-                if confirm(wh):
-                    found.append(wh)
+                hits = [(wh, i) for wh, i in zip(stage, ex.map(clean, stage)) if i is not None]
+            for wh, i in hits:
+                if confirm(wh, i):
+                    found.append((wh, i))
                 else:
                     rejected += 1
                     if rejected >= MAX_CONFIRM_FAILS and not found:
@@ -189,13 +207,18 @@ def choose(vid, rep, res_list, tmp, size=None, log=print, x265=None):
             continue
         if len(found) > 1:
             log(f"  {len(found)} sizes decode cleanly: {found[:6]}")
-        cw, ch = found[0]
+        (cw, ch), vi = found[0]
+        found = [wh for wh, _ in found]
+        (vps, sps, pps), names = variants[vi]
+        depth = hevc.parse_sps(sps)["bit_depth_luma"]
         f = len(vcl_first)
         # A clean decode verifies syntax, not the picture: header sets that differ only in
         # reconstruction fields (deblocking offsets, chroma QP offsets, intra smoothing) all decode
         # without complaint. Test every candidate at this size and compare the pixels they produce.
         clean = []
         for (v2, s2, p2), n2 in cands:
+            if hevc.parse_sps(s2)["bit_depth_luma"] != depth:
+                continue
             s2g = hevc.rewrite_sps(s2, (cw, ch))
             c, fr = hevc.dec265_check([v2, s2g, p2], vcl_first, tmp)
             if c == 0 and fr == f:
@@ -240,6 +263,9 @@ def choose(vid, rep, res_list, tmp, size=None, log=print, x265=None):
                   ("" if len(groups) == 1 else
                    f"; {len(groups)} different pictures among clean candidates ({', '.join(others)})"),
                   hint=None if len(groups) == 1 else "--x265 PRESET[/TUNE]")
+        rep.field("video.bit_depth", depth, "verified" if len(variants) > 1 else "derived",
+                  "only this bit depth's headers decode the stream" if len(variants) > 1
+                  else "headers of the only bit depth available")
         if rows:
             rep.field("video.ctb_rows", rows, "derived", "keyframe entry points (wavefront substreams)")
         rep.field("video.coded_size", f"{cw}x{ch}", "verified" if len(found) == 1 else "inferred",

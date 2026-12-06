@@ -356,6 +356,15 @@ preset order is used, and the alternatives are listed; `--x265 PRESET[/TUNE]` pi
 Deciding between pixel groups without outside information needs a judgement of picture quality
 (roadmap M5).
 
+### H4b. Bit depth
+Candidates are generated at 8 and 10 bits (`yuv420p`, `yuv420p10le`); a 10-bit set is kept only if
+its SPS really says 10 bits (an 8-bit-only libx265 silently encodes 8-bit). Bit depth does not change
+slice-header syntax, so H5 cannot separate the two: each 8-bit candidate is searched together with its
+10-bit sibling of the same preset/tune, and at every size of H7 both are tried. Recorded as
+`video.bit_depth` (*verified* when both depths were available and only one decoded). Without this, a
+10-bit file ran the full width sweep for every 8-bit candidate before refusing (stopped after 20
+minutes in testing). First published: BITDEPTH-COMMIT.
+
 ### H4a. Candidate cache (first published 478d93c)
 The candidates of H4 are cached in `~/.cache/moovit` (or `$MOOVIT_CACHE`), keyed by the libx265 build
 string read from the settings SEI of a 1-frame encode (e.g. `x265 (build 216) - 4.2+1-…`) and the

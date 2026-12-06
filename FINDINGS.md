@@ -140,6 +140,14 @@ and `hvc1`/`hvcC` output.
   judgement (M5), so most x265 files now report *inferred* headers: accurate, if less flattering.
 - **x265 4.1 files recover with x265 4.2 candidates** (all regression cases unchanged).
 
+- **A file still being written recovers.** While FFmpeg writes an MP4, the `mdat` size field is 0,
+  which ISO/IEC 14496-12 defines as "extends to the end of the file"; moovit reads it that way. A copy
+  taken from a 10-bit x265 + AAC encode in progress (256 KiB written, 26 frames) recovered
+  frame-exact and timing-exact against the finished file: Main 10, 1280x720, preset group
+  medium found blind.
+- **10-bit HEVC** (METHODS H4b): candidates at both depths. Before this, a 10-bit file was refused
+  only after a very long search.
+
 Not yet: x265 settings SEI when it *is* in the stream (raw x265 CLI output); 10-bit; non-x265 HEVC
 (phones), which is M4/M5 territory.
 

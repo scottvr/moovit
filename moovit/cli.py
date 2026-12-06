@@ -6,28 +6,38 @@ from . import __version__
 
 
 def scan(path):
+    from .hevc import HEVC, VPS, SPS, PPS, nal_type
     from .recover import nals, x264_opts
-    from .segment import AacOracle, detect_asc, find_mdat, segment
+    from .segment import H264, AacOracle, detect_asc, detect_video_codec, find_mdat, segment
 
     buf = memoryview(open(path, "rb").read())
     s, e = find_mdat(buf)
     print(f"file      {path} ({len(buf)} bytes)")
     print(f"mdat      payload at {s}, {'complete' if e < len(buf) else 'runs to end of file'}")
-    n = int.from_bytes(buf[s:s + 4], "big")
-    if 2 < n < e - s and buf[s + 4] & 0x81 == 0 and buf[s + 5] == 1 and (buf[s + 4] >> 1) in (*range(16, 22), 32, 33, 34, 35, 39):
-        print("codec     looks like HEVC (length-prefixed H.265 NAL at mdat start): not supported yet")
-        return 1
-    sri, ch, (tiled, nreg) = detect_asc(buf, s, e)
-    tiles = [t for t in segment(buf, s, e, AacOracle(sri, ch)) if t[1] + t[2] <= e]
+    vc = detect_video_codec(buf, s, e, [H264, HEVC]) or H264
+    sri, ch, (tiled, nreg) = detect_asc(buf, s, e, vc)
+    tiles = [t for t in segment(buf, s, e, AacOracle(sri, ch, vc)) if t[1] + t[2] <= e]
     nv = sum(k == "V" for k, _, _ in tiles)
     na = sum(k == "A" for k, _, _ in tiles)
     unk = sum(n for k, _, n in tiles if k == "?")
-    print(f"tiles     {nv} H.264 access units, {na} AAC frames, {unk} unknown bytes")
+    cname = "HEVC" if vc is HEVC else "H.264"
+    print(f"tiles     {nv} {cname} access units, {na} AAC frames, {unk} unknown bytes")
     known = sum(n for k, _, n in tiles if k != "?")
     vid = [bytes(buf[o:o + n]) for k, o, n in tiles if k == "V"][:8]
-    if not vid or unk > known:
-        print("provider  none: mostly unrecognized data; likely not H.264/AAC (HEVC and other codecs are not supported yet)")
-        return 1
+    if na:
+        print(f"audio     AAC, config candidate sri={sri} ({tiled}/{nreg} probe gaps tiled)")
+    if not vid:
+        print("provider  audio only" if na else "provider  none: no recognizable H.264/HEVC or AAC data")
+        return 0 if na else 1
+    if unk > known:
+        print("warning   most of the data is unrecognized; this may be another codec")
+    if vc is HEVC:
+        types = {nal_type(n) for au in vid for n in nals(au)}
+        if {VPS, SPS, PPS} <= types:
+            print("provider  in-band VPS/SPS/PPS (stream carries its own parameter sets)")
+        else:
+            print("provider  x265 preset search (no parameter sets in the stream; needs dec265)")
+        return 0
     inband = {n[0] & 31 for au in vid for n in nals(au)} >= {7, 8}
     opts = x264_opts(vid[0])
     if inband:
@@ -37,10 +47,7 @@ def scan(path):
     else:
         print("provider  none yet: no in-band parameter sets and no encoder options string")
         return 1
-    if na:
-        print(f"audio     AAC, config candidate sri={sri} ({tiled}/{nreg} probe gaps tiled)")
     return 0
-
 
 def _size(v):
     try:
