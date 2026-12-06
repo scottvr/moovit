@@ -34,9 +34,12 @@ Even with no index, the `mdat` is far from random:
   starting with a 4-byte length and a 1-byte header whose bits must follow strict rules. A wrong guess
   at a frame start almost never produces a believable length *and* header *and* a chain of further
   units that lands exactly on the next frame.
-- **Audio frames have no sync marker** in MP4 (unlike `.aac` files, which use ADTS headers). But an AAC
-  decoder accepts a frame only if it ends exactly at the frame's real end marker, so the decoder itself
-  finds the boundary.
+- **Audio frames have no sync marker** in MP4 (unlike `.aac` files, which use ADTS headers). But each
+  AAC frame ends with an end marker, and a decoder given too few bytes runs out before reaching it.
+  moovit takes the shortest run of bytes that FFmpeg's AAC decoder accepts as one whole frame. That
+  this is always the real frame is an observation, not a rule of the AAC standard: it held for every
+  frame in testing (several encoders, a one-hour file), but another encoder or decoder could behave
+  differently. METHODS.md B3 gives the details.
 - **Many encoders leave notes.** x264 writes its complete settings as a text string inside the
   first frame. x265 writes one too, but when FFmpeg puts x265 video into an MP4 the string goes into
   the index, and is lost with it. Some streams also carry the codec headers (H.264 SPS/PPS, HEVC
@@ -53,7 +56,8 @@ Even with no index, the `mdat` is far from random:
 moovit walks the `mdat` from the start. At each position it asks:
 
 1. Does a video frame start here? (Length prefixes and unit headers chain to a believable end.)
-2. Otherwise, does an audio frame start here? (The AAC decoder accepts exactly one length.)
+2. Otherwise, does an audio frame start here? (The shortest length the AAC decoder accepts as one
+   frame.)
 3. Otherwise, is this padding? (Runs of zero bytes, or `free`/`skip`/`wide` boxes, which some
    cameras insert.)
 
@@ -135,14 +139,20 @@ Every recovered value is tagged with how it was obtained:
 | tag | meaning | example |
 |---|---|---|
 | `given` | you supplied it | `--fps 60` |
-| `verified` | the decoder confirmed it, and no alternative also passes | resolution |
+| `verified` | it passed the decoder check, among the candidates moovit tried | resolution |
 | `derived` | read directly off the bitstream | counter widths, channel count |
 | `estimated` | measured, but noisy | fps from the A/V frame ratio |
 | `inferred` | heuristic plus a prior | display crop |
 | `guessed` | default, no evidence | fps of a video-only file |
 
-For codec headers, `verified` means every candidate that decodes cleanly gives the same picture; a
-clean decode alone only shows the syntax is right.
+`verified` is the strongest tag moovit assigns on its own (only `given` ranks higher), but it has limits: only
+the candidates moovit generated were tried, one decoder did the checking (and decoders do not check
+everything), and only the first few frames were decoded. For HEVC headers it also means every
+candidate that decodes cleanly gives the same picture; a clean decode alone only shows the syntax is
+right. METHODS.md F2 lists what each verified field covers.
+
+This is different from comparing the result with the original file, frame by frame. That needs the
+original, so it happens only in testing; FINDINGS.md reports those results.
 
 If a recovery looks wrong (wrong speed, audio drift, black bars, smeared or blocky picture), the `estimated`, `inferred` and
 `guessed` values are where to look, and the matching command-line option is how to correct them.
@@ -154,15 +164,16 @@ can be checked and reproduced.
 ## 7. What different encoders and devices leave behind
 
 What can be recovered blind depends on what the encoder left in the stream. Entries marked
-**verified** have been tested; the rest are what is expected and still needs checking with real files.
+**tested** have been recovered in testing and compared with the original; the rest are what is
+expected and still needs checking with real files.
 Contributions of `moovit scan` output from healthy clips are welcome.
 
 ### Software encoders
 
 | encoder | leaves behind | status |
 |---|---|---|
-| x264 (any front end: FFmpeg, HandBrake, OBS, x264 CLI) | full settings string in the first frame | **verified**, builds from 2010 to 2024 |
-| x265 via FFmpeg into MP4 (FFmpeg, HandBrake) | nothing: the settings string goes into the `moov` and is lost with it. Its preset and tune defaults still reproduce the headers. | **verified** (x265 4.1 and 4.2, 8- and 10-bit); recovered by preset search |
+| x264 (any front end: FFmpeg, HandBrake, OBS, x264 CLI) | full settings string in the first frame | **tested**, builds from 2012 to 2024; a 2010 build recovers and decodes cleanly, not yet compared with its original |
+| x265 via FFmpeg into MP4 (FFmpeg, HandBrake) | nothing: the settings string goes into the `moov` and is lost with it. Its preset and tune defaults still reproduce the headers. | **tested** (x265 4.1 and 4.2, 8- and 10-bit); recovered by preset search |
 | x265 CLI raw output | full settings string in the first frame | expected |
 | Microsoft Media Foundation H.264 encoder (Windows Snipping Tool, Game Bar, Clipchamp, …) | settings SEI with resolution, entropy mode and reference count (CAVLC variant) | reported by [ntrnghia/recover-mp4](https://github.com/ntrnghia/recover-mp4) |
 | AV1 encoders (libaom, SVT-AV1, rav1e) | codec configuration repeated in the stream at keyframes | expected |

@@ -30,7 +30,7 @@ that motivated it.
   | tag | meaning | example |
   |---|---|---|
   | `given` | supplied by the user | `--fps 60` |
-  | `verified` | confirmed by the decoder check | resolution grid (decoded MBs fill whole rows) |
+  | `verified` | passed the decoder check, among the candidates tried, over the first few frames (METHODS F2) | resolution grid (decoded MBs fill whole rows) |
   | `derived` | read deterministically off the bitstream | `frame_num` width, channel count |
   | `estimated` | measured but noisy | fps from the A/V frame ratio |
   | `inferred` | heuristic plus prior | display crop |

@@ -17,7 +17,7 @@ moovit reconstructs what the reference would have supplied from the broken file 
 and what no tool can recover. [Methods](docs/METHODS.md) is the
 exact specification of each step. [Related work](docs/RELATED-WORK.md) surveys other tools and research.
 
-**Status: early prototype.** H.264 + AAC files from x264, and HEVC files from x265, recover
+**Status: early prototype (0.x; see [CHANGELOG.md](CHANGELOG.md)).** H.264 + AAC files from x264, and HEVC files from x265, recover
 frame-exact in testing. See
 [FINDINGS.md](FINDINGS.md) for what works and what doesn't yet, and [ROADMAP.md](ROADMAP.md) for
 the plan: phone/camera files, a benchmark, and where machine learning fits.
@@ -62,8 +62,10 @@ against ground truth, and `dev/xver.sh` runs the cross-version x264 tests.
 
 `corpus/` holds screen recordings of volumetric-fractal demos from
 [KNIFE](https://github.com/scottvr/KNIFE), encoded with x264 and x265, plus `synthetic_crash.mp4`
-(the first 1 MiB of `bluebulb-coloredlight2.mp4`, cut with `dd`). Other test inputs are generated
-synthetically by `dev/mkcorpus.sh`.
+(the first 1 MiB of `bluebulb-coloredlight2.mp4`, cut with `dd`): four x264 files, three x265 files
+and the cut, all video only. `bbcl.mpg` is an MPEG-1 program stream, outside moovit's scope, and
+`checkmp4.py` is a helper script. Other test inputs, including all audio, are generated synthetically
+by `dev/mkcorpus.sh`.
 
 ## License
 

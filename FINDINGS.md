@@ -20,15 +20,34 @@ can be reconstructed blind.
 | step | how | file |
 |---|---|---|
 | video AU boundaries | walk length prefixes; sanity-check NAL header, slice header, trailing bits | `segment.py` |
-| audio frame boundaries | shortest prefix that libavcodec decodes as exactly one clean AAC frame (lengths accepted form a window `[true, true+k)`) | `segment.py` |
+| audio frame boundaries | shortest prefix that libavcodec decodes as exactly one clean AAC frame (observed, not specified: the accepted lengths form a window `[true, true+k)`; METHODS B3) | `segment.py` |
 | audio config | the ASC that exactly tiles the most audio gaps; channels from the first syntax element | `segment.py` |
 | SPS/PPS | parse the x264 SEI options → dummy x264 encode per candidate resolution → patch `pic_init_qp` (= int(crf) or qp) → decode oracle; pick the **largest** error-free MB grid | `recover.py`, `h264.py` |
 | presentation order | POC from slice headers (type 0) → ctts | `h264.py` |
 | timing | video AUs ÷ (AAC frames × 1024/sr), snapped to standard fps; this also breaks the 44.1k/48k tie | `recover.py` |
 | output | original bytes kept in place + new moov whose stco points at them (no remux) | `mp4mux.py` |
 
+## How results here were checked
+
+Three kinds of check appear in this document. They are not interchangeable:
+
+1. **The tool's own decoder check**, run during every recovery with no original available: candidate
+   headers are decoded by one decoder over the first few frames and must decode without complaint.
+   This is what the report's `verified` tag means (METHODS.md F2). It shows that the syntax is
+   consistent among the candidates that were tried; it does not show that the result matches the
+   original picture.
+2. **Agreement between independent decoders**: not done yet. For HEVC two decoders are used, but in
+   sequence and for different jobs (libde265 accepts or rejects a candidate; FFmpeg's decoder supplies
+   the pixels that are compared between candidates). Neither is checked against the other's output.
+3. **Comparison against the original**, possible only in testing, where the healthy file exists: every
+   frame boundary against `ffprobe`, and every decoded frame against `ffmpeg -f framemd5` of the
+   original (METHODS.md G). Words like *exact*, *frame-exact* and *byte-identical* below always mean
+   this kind of check.
+
 ## Results (blind; each file cut at 60%, so the moov is gone and the mdat is cut mid-packet)
-Segmentation scored against ffprobe ground truth: **100% exact** on 9 files (a 10th, fragmented, is out of scope):
+Measured with the first prototype (93f2f43) on `dev/mkcorpus.sh` output; later changes are rechecked
+on a subset of these files. Segmentation scored against ffprobe ground truth: **100% exact** on 9
+files (a 10th, fragmented, is out of scope). The files cover:
 - baseline/CAVLC
 - main
 - high + 3 B-frames
@@ -50,20 +69,28 @@ Audio was identical except for the last frame at the cut, plus the priming frame
   | x264 build | core | SPS core fields | PPS | video frames |
   |---|---|---|---|---|
   | 2012, 2014, 2016, 2018, 2020, 2022, 2024 | 125–164 | identical | byte-identical | exact except at most 2 B-frames at the cut |
-  | 2010 | 96 | **differ**: `log2_max_frame_num` 9 vs 4, POC lsb width 10 vs 6, POC type 0 vs 2 (baseline) | byte-identical | **fail** (garbage or none) |
+  | 2010 | 96 | **differ**: `log2_max_frame_num` 9 vs 4, POC lsb width 10 vs 6, POC type 0 vs 2 (baseline) | byte-identical | failed at 93f2f43; recovers since 678e7b6 (below) |
 
-  So regeneration with a modern x264 holds for roughly 2012 onward. Older builds need the
-  version-specific header choices (ROADMAP M2), or a search over those few field widths. The 2010
-  failure is detectable (every candidate decodes with errors), but the spike still writes a file
-  instead of refusing; that must change.
-- **In-band parameter sets.** Some muxing paths (e.g. `ffmpeg -i raw.264 -c copy out.mp4`) keep SPS/PPS
-  inside the first sample. The recovery should detect and use them directly.
+  So regeneration with a modern x264 alone holds for roughly 2012 onward. **Solved in 678e7b6:**
+  the `frame_num` width is now read off the bitstream and the POC fields are searched (METHODS E3),
+  and a file whose best candidate still decodes with errors is refused instead of written
+  (METHODS E6). A core 96 test file (640x360, 3 B-frames, AAC) now recovers all 150 frames before the
+  cut, and the result decodes with no FFmpeg warnings. It has not been compared frame by frame with
+  its original since the change.
+- **In-band parameter sets. Solved in 678e7b6** (METHODS E1). Some muxing paths (e.g.
+  `ffmpeg -i raw.264 -c copy out.mp4`) keep SPS/PPS inside the first sample; they are now used as-is
+  when they decode cleanly. Test: a raw x264 stream muxed that way recovered 50 frames, identical to
+  the original except the frame at the cut. (That original has no composition offsets, because the
+  raw stream carried no timestamps, so its timing is not a usable reference.)
 - **Silent audio.** The audio is still synthetic noise, but the one-hour test below alternates noise with
   digital silence (87k six-byte AAC frames). Speech and music are untested.
 - **Frame rate.** `dev/compare.py` checks timestamps. With audio, fps comes from the A/V frame ratio:
   exact on long files, but 30 vs 29.97 is ambiguous on short clips (they differ by one frame every 33 s;
-  the resulting drift on a 12 s clip is about 7 ms). Video-only files have nothing to time against, so fps is
-  a flagged guess unless `--fps` is given. Variable-frame-rate sources (screen recordings) can only be
+  the resulting drift on a 12 s clip is about 7 ms). Video-only files have nothing to time against.
+  **Mitigated:** the 30 fps default is reported as a guess (a04f469) and `--fps` overrides it (0110388);
+  a stream that carries its own SPS with VUI timing uses that rate (70d1a39). Regenerated x264 headers
+  carry no usable timing, so a video-only x264 file without in-band SPS still gets 30 unless `--fps`
+  is given. Variable-frame-rate sources (screen recordings) can only be
   recovered at a constant rate: per-frame timing lived in the lost moov.
 - **Former real failure, now fixed.** `wtffmpeg3_converted.mp4` (1280x756, faststart) failed for two
   reasons: the crash simulation left the original moov in front, and 756 was not a listed size. It now
@@ -85,8 +112,11 @@ ultrafast, crf 23, 1624x750, 60 fps, video only).
 
 - **No settings string survives.** When FFmpeg drives libx265 for MP4 output, x265's header output,
   including its settings SEI, goes into the `hvcC` box in the `moov`, not into the stream. All three
-  x265 files in the corpus have the string only in the `moov`; all four x264 files have it in the first
-  frame. The stream also carries no VPS/SPS/PPS. So FFmpeg-made x265 files are the hard case, not the
+  complete x265 files in the corpus (`bluebulb-coloredlight2`, `bulbous-inferno`, `infernobulb`) have
+  the string only in the `moov`; all four x264 files (`bbtest`, `chromodisko1`, `infernobulb2`,
+  `inverse-balloons`) have it in the first frame. (The corpus also holds `synthetic_crash.mp4`, a cut
+  of `bluebulb-coloredlight2`, and `bbcl.mpg`, an MPEG-1 program stream that is outside moovit's scope.
+  All corpus files are video only.) The stream also carries no VPS/SPS/PPS. So FFmpeg-made x265 files are the hard case, not the
   easy one.
 - **The encoder's defaults stand in for the missing settings.** VPS/SPS/PPS taken from a 2-frame
   x265 encode with the same preset (ultrafast) at the right size decode all 135 complete frames in the
@@ -126,10 +156,11 @@ and `hvc1`/`hvcC` output.
   keyframe that libde265 accepted at some odd size (e.g. 5584x768); the following P/B frames then
   failed. Both the filter and the 12-frame confirmation stay.
 
-- **All three x265 corpus files** (cut at 60% where whole): `infernobulb.mp4` (720x1280) frame-exact
-  fully blind; `bulbous-inferno.mp4` (658x606) coded size and width right blind, but the 2-pixel
-  height crop is below the 3-line evidence threshold (608 inferred, flagged `<- check`), frame-exact
-  with `--size 658x606`; `synthetic_crash.mp4` as above.
+- **All three x265 sources in the corpus**: `infernobulb.mp4` (720x1280, cut at 60%) frame-exact
+  fully blind; `bulbous-inferno.mp4` (658x606, cut at 60%) coded size and width right blind, but the
+  2-pixel height crop is below the 3-line evidence threshold (608 inferred, flagged `<- check`),
+  frame-exact with `--size 658x606`; `bluebulb-coloredlight2.mp4` through its 1 MiB cut
+  `synthetic_crash.mp4`, as above.
 
 - **"Decodes cleanly" is not "correct".** A `-preset medium -tune animation` file decoded cleanly
   under 4 header sets; the first one tried (plain medium) gave wrong pixels in all 106 frames while the
@@ -165,6 +196,36 @@ header samples (then cached); each geometry check is a `dec265` process (~25 ms)
   within one MB (prior only), then the visible padding.
 - **`err_detect aggressive`** makes CAVLC report bits left over after the last macroblock.
 
+## Status of recorded limitations
+
+Each limitation recorded in this document, with the commit that changed its status (the commit date
+is the date of the change; versions are tagged from 0.1.0 on, see CHANGELOG.md). *Solved*: handled,
+with a test. *Mitigated*: still a limit, but reported in the recovery report and overridable.
+*Open*: not handled.
+
+| limitation | first recorded | status | changed in |
+|---|---|---|---|
+| x264 builds before ~2012 (core 96) chose other SPS field widths | 5355cad | solved | 678e7b6 |
+| a file whose headers do not decode cleanly is still written | 5355cad | solved: refused unless `--force` | 678e7b6 |
+| in-band SPS/PPS not used | 5355cad | solved | 678e7b6 |
+| resolution from a fixed list of sizes; a 1280x756 file failed | 93f2f43 | solved: found from the bitstream | b0c4f68 |
+| a stale `moov` left in front of the `mdat` (faststart) | b0c4f68 | solved: renamed `free` | b0c4f68 |
+| zero padding and `free` boxes inside the `mdat` | 93f2f43 | solved | a04f469 |
+| audio-only files | 93f2f43 | solved; 44.1/48 kHz tie mitigated (`--sample-rate`) | a04f469, 0110388 |
+| video-only fps defaults to 30 | 93f2f43 | mitigated: flagged as a guess, `--fps`, in-band VUI timing | a04f469, 0110388, 70d1a39 |
+| display crop not in the bitstream | b0c4f68 | mitigated: inferred and flagged, `--size` | b0c4f68, 70d1a39 |
+| HEVC | 93f2f43 | solved for x265 8/10-bit 4:2:0 presets and tunes | 12cb8fd, b471f38, 6b24756 |
+| HEVC headers that decode cleanly but give different pictures | 478d93c | mitigated: compared by pixels, flagged, `--x265` | 478d93c |
+| file still being written (`mdat` size 0) | — | solved | handled since 93f2f43; test recorded in dcf7c52 |
+| audio start delay (edit list) is assumed 1024 samples | 93f2f43 | open | — |
+| derail recovery after a burst of unknown bytes | 93f2f43 | open (weak calls vetted since a04f469) | — |
+| corrupt regions, not just truncation | 93f2f43 | open | — |
+| fragmented MP4 | 93f2f43 | open | — |
+| 64-bit (`largesize`) `mdat` header, or more than 4 GiB of recovered media | 93f2f43 | open: the size is read, but recovery refuses the file | — |
+| encoders without a settings string (phones, cameras, hardware encoders) | 93f2f43 | open (M4/M5) | — |
+| SPS/PPS scaling matrices, `poc_type` 1, interlaced input | 93f2f43 | open | — |
+| real speech and music audio | 93f2f43 | open (untested) | — |
+
 ## Open work
 - **Disk use.** Recovery now memory-maps the input, keeps only frame offsets and slice headers, and
   copies in 16 MiB chunks: the one-hour file recovers in 5.3 min. Its peak resident size (2.2 GB)
@@ -174,18 +235,22 @@ header samples (then cached); each geometry check is a `dec265` process (~25 ms)
   by what follows them, and no mislabel appeared in the one-hour test, but a general backtrack on a
   burst of unknown bytes is not implemented.
 - **Edit lists.** Audio priming is assumed to be 1024 samples (ffmpeg-aac); fdk-aac and HE-AAC differ.
+- **Large files.** A `largesize` (64-bit) `mdat` header is parsed, but recovery stops with "not
+  supported", and more than 4 GiB of recovered media in a 32-bit `mdat` is not written either.
+  Output offsets already switch to `co64` when needed; the `mdat` header rewrite does not.
 - Encoders without an options SEI (beyond x265's presets); real speech/music audio; fragmented MP4.
 
 ## Known gaps / where learning *might* still earn a place
 1. **Non-x264 encoders** (phones, cameras, NVENC/VideoToolbox) don't write the options SEI, so SPS/PPS
    need a search over the parameter space. Recording devices are the main commercial use case. A
    learned prior over (device → likely params) could rank that search.
-2. **Video-only files**: with no audio there is nothing to estimate fps from. The spike defaults to 30.
+2. **Video-only files**: with no audio there is nothing to estimate fps from. Mitigated (see the
+   status table): a flagged guess of 30, `--fps`, or the stream's own VUI timing when it has one.
 3. **Corrupt regions** (not just truncation): the resync is a naive byte scan.
 4. **Other codecs**: HEVC is done for x265 (section above). Opus and AC-3 have other framing.
 5. Not handled yet:
    - fragmented MP4 (easier: moofs index themselves)
-   - 64-bit mdat headers
+   - 64-bit `mdat` headers (parsed, then refused; see Open work)
    - SPS/PPS scaling matrices
    - `poc_type` 1
    - interlaced input
@@ -194,7 +259,8 @@ header samples (then cached); each geometry check is a `dec265` process (~25 ms)
    geometry once per group of equivalent headers.
 7. **Reconstruction-only header fields** (deblocking offsets, chroma QP offsets): a clean decode cannot
    tell them apart; deciding between the resulting pictures needs a picture-plausibility judgement.
-   This is a concrete, measurable place for the M5 scorer.
+   This is a concrete, measurable place for the M5 scorer. The same holds for H.264 `pic_init_qp` in
+   CAVLC streams, which moovit takes from the x264 settings string rather than checking.
 
 ## Prior art
 See [docs/RELATED-WORK.md](docs/RELATED-WORK.md). An earlier version of this section said no open

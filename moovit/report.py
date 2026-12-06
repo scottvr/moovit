@@ -2,7 +2,8 @@
 
 Tags, strongest first:
   given      supplied by the user
-  verified   confirmed by the decoder check
+  verified   passed the decoder check: among the candidates moovit generated, by one decoder,
+             over the first few units (not a comparison with the original; METHODS.md F2)
   derived    read deterministically off the bitstream
   estimated  measured, but noisy
   inferred   heuristic plus a prior

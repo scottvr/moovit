@@ -23,7 +23,10 @@ usually claims an `mdat` size beyond its end; the end is clamped to the bytes pr
 while FFmpeg is still writing it has `mdat` size 0 (FFmpeg fills the size in at the end); tested with
 a 10-bit HEVC + AAC encode in progress (FINDINGS.md).
 Failure: no `mdat` header → refuse (a raw scan without a header is planned for forensic fragments).
-*Code:* `segment.find_mdat`. *First published:* 93f2f43.
+A 64-bit (`largesize`) `mdat` header is parsed here, but recovery then refuses the file (the output
+writer rewrites only a 32-bit `mdat` size), and so does an output whose recovered media exceeds
+4 GiB. Sample offsets above 4 GiB would be written as `co64`.
+*Code:* `segment.find_mdat`, `recover.main`, `mp4mux.write`. *First published:* 93f2f43.
 
 ---
 
@@ -56,11 +59,29 @@ is dropped (e.g. SPS/PPS whose keyframe was cut off by truncation).
 units dropped in 70d1a39.
 
 ### B3. Raw AAC frame length from the decoder ("AAC oracle")
-Raw AAC in MP4 has no sync word or length field. The length of the frame starting at `pos` is the
-shortest prefix that the AAC decoder, configured with an AudioSpecificConfig (C1), decodes as exactly
-one frame without error. Observed property: the accepted prefix lengths form a window
-`[true, true + k)` (a longer prefix decodes as one frame until its tail itself becomes a second
-frame), so a monotone search applies. Procedure:
+Raw AAC in MP4 has no sync word or length field. The length of the frame starting at `pos` is taken
+to be the shortest prefix that the AAC decoder, configured with an AudioSpecificConfig (C1), accepts:
+decoding the prefix as one packet yields exactly one frame and raises no error. One decoder context
+is reused for all probes.
+
+What is specified and what is only observed:
+- *Specified* (ISO/IEC 14496-3): a `raw_data_block()` is a sequence of syntax elements ended by
+  `ID_END`, then `byte_alignment()`. The MP4 sample holding it normally contains exactly that block,
+  so its last byte holds `ID_END` or the alignment bits. Nothing in the specification says how a
+  decoder treats a prefix of the wrong length.
+- *Observed* with FFmpeg's AAC decoder (through PyAV), not established for AAC streams in general:
+  (a) every prefix shorter than the true frame was rejected; (b) the accepted lengths formed one
+  contiguous window `[true, true + k)`, because a longer prefix still decodes as one frame until its
+  tail itself becomes a second frame; (c) so the shortest accepted length was the sample size the
+  muxer wrote. Evidence: boundary scoring against `ffprobe` (G) on FFmpeg-AAC, fdk-aac, HE-AAC and
+  32 kHz mono files, a one-hour file with 87k six-byte silent frames, and the padding tests.
+- *Not guaranteed:* a cut-short prefix could by chance parse through to an `ID_END`; an encoder could
+  leave bytes after the alignment in the same sample; another decoder or FFmpeg version could accept
+  different lengths. If (b) fails, step 2's bisection can return an accepted length that is not the
+  shortest; if (c) fails, the boundary is wrong. B4's continuation test and C1's exact tiling between
+  video units catch many such errors; nothing else checks them during recovery.
+
+The procedure relies on (a)–(c):
 1. Let `q` be the first offset ≥ `pos + 4` where an access unit may start (B2). If the prefix ending at
    `q` is accepted and the prefix one byte shorter is not, the length is `q − pos` (the common case of
    an audio frame immediately followed by video; it also covers windows narrower than the stride).
@@ -257,7 +278,31 @@ sizes and the first 64 bytes of each frame's first slice are kept in memory.
 
 ### F2. Recovery report
 Every recovered value is recorded with a tag (*given*, *verified*, *derived*, *estimated*, *inferred*,
-*guessed*), its source, and for weak tags the option that would supply it. Printed after recovery and
+*guessed*), its source, and for weak tags the option that would supply it.
+
+**Definition of *verified*.** A value is *verified* when the decoder check accepted it, within three
+limits that the tag does not remove:
+1. *bounded candidates*: only candidates that moovit generated were tried (a size list or sweep, x264
+   or x265 header sets, a list of POC field widths); a value outside that set is never considered;
+2. *one decoder*: the check is one decoder's error reporting (FFmpeg for H.264 and AAC, libde265 for
+   HEVC), and decoders do not check every rule of the syntax;
+3. *a finite sample of the stream*: only the first few units are decoded, not the whole file.
+
+What each *verified* field covers:
+
+| field | decoder | units decoded | candidates and decision |
+|---|---|---|---|
+| H.264 `video.coded_size` | FFmpeg, `-err_detect aggressive` | IDR only for the row count; first 4 access units for the clean check | size list or width sweep (E4); verified when the concealment count confirms the height, or the sweep finds one consistent width |
+| H.264 `video.parameter_sets` | FFmpeg | first 4 access units | one header set (E2), varied in geometry; verified = no complaint. Fields that change only pixels (`pic_init_qp` in CAVLC) are not checked by this |
+| H.264 `video.poc` | FFmpeg | first 4 access units | E3 list in likelihood order; the first clean candidate is taken, later ones are not tried |
+| HEVC `video.coded_size` | libde265 | first 12 access units | H7 search; verified when exactly one size is confirmed |
+| HEVC `video.parameter_sets` | libde265 for syntax, FFmpeg for pixels | first 12 access units | all H4 candidates; verified when every clean candidate gives the same pixels (H7a) |
+| HEVC `video.bit_depth` | libde265 | first 12 access units | 8 and 10 bit; verified when only one depth decodes |
+| `audio.codec` | FFmpeg AAC | probe gaps (C1), then every frame | AAC-LC × rates × channels; frames tile the gaps exactly (B3's observed properties apply) |
+
+A *verified* value is therefore consistent with the stream as far as that check reaches; it is not
+proof that it equals the original. Comparison with the original is a test method (G), not part of
+recovery. Printed after recovery and
 written as `report.json` with the tool versions, command line, frame counts, and SHA-256 hashes of the
 input and output.
 *Code:* `report.py`. *First published:* 70d1a39 (design in c336c1c).
@@ -395,6 +440,15 @@ for VPS, SPS and PPS with `array_completeness` 1.
 confirmation cap in b471f38.
 
 ## G. Test methods
+
+Three kinds of evidence are kept apart in this repository:
+1. **the decoder check during recovery** (sections E, H, F2): no original is needed; it backs the
+   *verified* tag, within the limits given in F2;
+2. **agreement between independent decoders**: not implemented. HEVC uses libde265 and FFmpeg in
+   series for different jobs (H7, H7a); their outputs are not compared with each other, and
+   `dev/compare.py` decodes both files with FFmpeg;
+3. **comparison against the original** (this section): needs the healthy file, so it is done only in
+   testing. Results called *exact*, *frame-exact* or *byte-identical* in FINDINGS.md come from it.
 
 - **Crash simulation:** keep the first fraction of a healthy file (`head -c`), which removes a
   trailing `moov` and cuts the `mdat` mid-packet; recover blind; compare.

@@ -311,7 +311,7 @@ def choose_parameter_sets(vid, rep, force=False, size=None):
                     rep.field("video.frame_num_bits", fn, "derived",
                               "first reference frame after an IDR has frame_num 1")
                     rep.field("video.poc", f"type {poc_type}" + (f", lsb {lp} bits" if lp else ""),
-                              "verified", "searched; decode check clean")
+                              "verified", "searched in likelihood order; first FFmpeg-clean candidate")
                     how = (f"regenerated from x264 SEI, old-x264 field widths "
                            f"(frame_num {fn} bits, poc_type {poc_type}"
                            + (f", poc lsb {lp} bits" if lp else "") + f"), {cand[1]}x{cand[2]}")
@@ -360,7 +360,7 @@ def choose_parameter_sets(vid, rep, force=False, size=None):
         rep.field("video.parameter_sets", "regenerated",
                   "verified" if best[0][0] == 0 else "guessed",
                   f"x264 settings SEI fed to {getattr(sps_pps_for, 'core', None) or 'libx264'}; "
-                  f"decode check: {best[0][0]} complaints")
+                  f"FFmpeg decode check over the first {len(vid[:4])} access units: {best[0][0]} complaints")
         if best[0][0] and not force:
             raise SystemExit(f"REFUSING: best candidate still has {best[0][0]} decoder complaints; "
                              "output would be garbage (pass --force to write it anyway)")
@@ -508,8 +508,8 @@ def main(src, outdir, force=False, fps=None, sample_rate=None, size=None, x265=N
     print(f"audio {SR[sri]} Hz, {ch} ch; {note}" if aud else note)
     if aud:
         rep.field("audio.codec", "AAC", "verified",
-                  f"decoder accepts frames that tile the gaps exactly ({tiled}/{nreg} probe gaps)" if nreg
-                  else "decoder accepts each frame exactly at its end, frame after frame")
+                  f"FFmpeg's AAC decoder: frames tile the gaps exactly ({tiled}/{nreg} probe gaps)" if nreg
+                  else "FFmpeg's AAC decoder accepts the frames one after another")
         rep.field("audio.sample_rate", SR[sri], *sr_prov, hint="--sample-rate")
         rep.field("audio.channels", ch, "derived", f"first syntax element of {len(ids)} frames")
         rep.field("audio.start_delay", "1024 samples", "guessed",
