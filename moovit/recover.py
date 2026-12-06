@@ -367,11 +367,11 @@ def choose_parameter_sets(vid, rep, force=False, size=None):
         return best[3], best[4], how
 
 
-def choose_hevc(vid, rep, force=False, size=None):
+def choose_hevc(vid, rep, force=False, size=None, x265=None):
     """HEVC parameter sets (hevc_search) plus the display size: given, in-band, or inferred from the
     padding exactly as for H.264 (E5), with the minimum coding block as the grid."""
     with tempfile.TemporaryDirectory() as tmp:
-        vps, sps, pps, how = hevc_search.choose(vid, rep, RES, tmp, size)
+        vps, sps, pps, how = hevc_search.choose(vid, rep, RES, tmp, size, x265=x265)
         S = hevc.parse_sps(sps)
         mcb, cw, ch = S["min_cb"], S["coded_width"], S["coded_height"]
         if size:
@@ -403,7 +403,7 @@ def choose_hevc(vid, rep, force=False, size=None):
         return vps, hevc.rewrite_sps(sps, (w2, h2)), pps, how + f"; display size {w2}x{h2} INFERRED ({why})"
 
 
-def main(src, outdir, force=False, fps=None, sample_rate=None, size=None):
+def main(src, outdir, force=False, fps=None, sample_rate=None, size=None, x265=None):
     want_fps, want_sr = fps, sample_rate
     rep = Report(src)
     os.makedirs(outdir, exist_ok=True)
@@ -434,7 +434,7 @@ def main(src, outdir, force=False, fps=None, sample_rate=None, size=None):
         raise SystemExit("nothing recognizable: no H.264 access units and no AAC frames")
     vps = None
     if vid and codec == "hevc":
-        vps, sps, pps, how = choose_hevc(vid, rep, force, size)
+        vps, sps, pps, how = choose_hevc(vid, rep, force, size, x265)
         print("parameter sets:", how)
     elif vid:
         sps, pps, how = choose_parameter_sets(vid, rep, force, size)

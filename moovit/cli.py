@@ -65,11 +65,13 @@ def main(argv=None):
     p.add_argument("--fps", type=float, help="video frame rate, when known (otherwise estimated or guessed)")
     p.add_argument("--sample-rate", type=int, help="audio sample rate, when known (e.g. 44100)")
     p.add_argument("--size", type=_size, help="display size WxH, when known (e.g. 1000x666)")
+    p.add_argument("--x265", metavar="PRESET[/TUNE]",
+                   help="x265 preset/tune the file was made with, when known (e.g. medium/animation)")
     a = ap.parse_args(argv)
     if a.cmd == "scan":
         sys.exit(scan(a.file))
     from .recover import main as recover
-    recover(a.file, a.outdir, force=a.force, fps=a.fps, sample_rate=a.sample_rate, size=a.size)
+    recover(a.file, a.outdir, force=a.force, fps=a.fps, sample_rate=a.sample_rate, size=a.size, x265=a.x265)
 
 
 if __name__ == "__main__":

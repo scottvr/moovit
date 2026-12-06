@@ -8,6 +8,8 @@ Sources, in order:
      heights that FFmpeg's HEVC decoder decodes silently.
 The winner must decode the first access units, P/B frames included, without a complaint.
 """
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -19,6 +21,7 @@ PRESET_GROUPS_ORDER = ["medium", "ultrafast", "superfast", "veryfast", "faster",
                        "slower", "veryslow", "placebo"]
 # psnr and ssim give the same headers as no tune; grain (SAO off) and animation give new ones
 TUNES = [None, "zerolatency", "fastdecode", "grain", "animation"]
+REORDER_AUS = 240        # access units examined for picture reordering
 MAX_CONFIRM_FAILS = 8   # keyframe-only hits that fail on later frames before a candidate is dropped
 CONFIRM_AUS = 12
 WORKERS = max(2, (os.cpu_count() or 2))
@@ -52,8 +55,32 @@ def x265_headers(preset, tune, tmp, bitdepth=8):
     return ps[hevc.VPS], ps[hevc.SPS], ps[hevc.PPS]
 
 
-def candidates(tmp):
-    """Distinct x265 header sets, likeliest first, each with the presets/tunes that produce it."""
+CACHE_DIR = os.environ.get("MOOVIT_CACHE", os.path.join(os.path.expanduser("~"), ".cache", "moovit"))
+
+
+def x265_version(tmp):
+    """The libx265 build FFmpeg uses, from the settings SEI of a 1-frame encode ("x265 (build N) - 4.1+…")."""
+    out = os.path.join(tmp, "ver.hevc")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=s=64x64", "-frames:v", "1",
+                    "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=0", "-f", "hevc", out],
+                   capture_output=True)
+    m = re.search(rb"x265 \(build \d+\) - [0-9A-Za-z.+:-]+", open(out, "rb").read()) if os.path.exists(out) else None
+    return m.group(0).decode() if m else "unknown"
+
+
+def candidates(tmp, log=print):
+    """Distinct x265 header sets, likeliest first, each with the presets/tunes that produce it. Cached
+    per libx265 build (generating them takes ~50 encodes)."""
+    ver = x265_version(tmp)
+    key = hashlib.sha256(json.dumps([ver, PRESET_GROUPS_ORDER, TUNES]).encode()).hexdigest()[:16]
+    path = os.path.join(CACHE_DIR, f"x265-headers-{key}.json")
+    if ver != "unknown" and os.path.exists(path):
+        try:
+            d = json.load(open(path))
+            return [(tuple(bytes.fromhex(x) for x in h), names) for h, names in d["sets"]], ver
+        except (ValueError, KeyError):
+            pass
+    log(f"generating x265 header candidates for {ver} (presets x tunes; cached afterwards)...")
     seen = {}
     for preset in PRESET_GROUPS_ORDER:
         for tune in TUNES:
@@ -65,10 +92,26 @@ def candidates(tmp):
                 seen[key][1].append(f"{preset}" + (f"/{tune}" if tune else ""))
             else:
                 seen[key] = (h, [f"{preset}" + (f"/{tune}" if tune else "")])
-    return list(seen.values())
+    sets = list(seen.values())
+    if ver != "unknown":
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            json.dump({"x265": ver, "sets": [([x.hex() for x in h], names) for h, names in sets]},
+                      open(path, "w"), indent=1)
+        except OSError:
+            pass
+    return sets, ver
 
 
-def choose(vid, rep, res_list, tmp, size=None, log=print):
+def pixels(vps, sps, pps, aus, tmp):
+    """Hash of the decoded pictures (FFmpeg) for these access units under these headers."""
+    path = os.path.join(tmp, "px.hevc")
+    open(path, "wb").write(hevc.annexb([vps, sps, pps]) + b"".join(hevc.annexb(a) for a in aus))
+    r = subprocess.run(["ffmpeg", "-v", "error", "-f", "hevc", "-i", path, "-f", "rawvideo", "-"], capture_output=True)
+    return hashlib.sha256(r.stdout).hexdigest() if r.stdout else None
+
+
+def choose(vid, rep, res_list, tmp, size=None, log=print, x265=None):
     """Returns (vps, sps, pps, description) or raises SystemExit."""
     first = [nals(vid[i]) for i in range(min(len(vid), CONFIRM_AUS))]
     inband = {hevc.nal_type(n): n for au in first[:8] for n in au
@@ -89,8 +132,15 @@ def choose(vid, rep, res_list, tmp, size=None, log=print):
         raise SystemExit("no HEVC keyframe among the first access units")
     key_au = vcl_first[irap]
 
-    log("generating x265 header candidates (presets x tunes)...")
-    for (vps, sps, pps), names in candidates(tmp):
+    cands, ver = candidates(tmp, log)
+    if x265:
+        want = x265.strip().lower()
+        hit = [c for c in cands if want in c[1]]
+        if not hit:
+            raise SystemExit(f"--x265 {x265}: not among the generated candidates "
+                             f"({', '.join(n for _, ns in cands for n in ns)})")
+        cands = hit + [c for c in cands if c is not hit[0]]
+    for (vps, sps, pps), names in cands:
         S, P = hevc.parse_sps(sps), hevc.parse_pps(pps)
         mcb, ctb = S["min_cb"], S["ctb"]
         try:
@@ -141,15 +191,60 @@ def choose(vid, rep, res_list, tmp, size=None, log=print):
             log(f"  {len(found)} sizes decode cleanly: {found[:6]}")
         cw, ch = found[0]
         f = len(vcl_first)
-        rep.field("video.encoder", "x265 (assumed)", "inferred",
+        # A clean decode verifies syntax, not the picture: header sets that differ only in
+        # reconstruction fields (deblocking offsets, chroma QP offsets, intra smoothing) all decode
+        # without complaint. Test every candidate at this size and compare the pixels they produce.
+        clean = []
+        for (v2, s2, p2), n2 in cands:
+            s2g = hevc.rewrite_sps(s2, (cw, ch))
+            c, fr = hevc.dec265_check([v2, s2g, p2], vcl_first, tmp)
+            if c == 0 and fr == f:
+                clean.append(((v2, s2g, p2), n2, pixels(v2, s2g, p2, vcl_first, tmp)))
+        # structural check over a longer stretch: the stream's own picture reordering must fit
+        # within each candidate's sps_max_num_reorder_pics (zerolatency headers declare 0)
+        heads = [next((x for x in nals(vid[i]) if hevc.nal_type(x) in hevc.VCL), b"")[:64]
+                 for i in range(min(len(vid), REORDER_AUS))]
+        excluded = []
+        for h, n2, px in list(clean):
+            try:
+                need = hevc.observed_reorder(hevc.presentation_order(
+                    heads, hevc.parse_sps(h[1]), hevc.parse_pps(h[2])))
+            except (ValueError, IndexError):
+                continue
+            allowed = hevc.parse_sps(h[1]).get("max_num_reorder", 99)
+            if need > allowed and len(clean) > 1:
+                clean.remove((h, n2, px))
+                excluded.append(f"{n2[0]} (stream reorders {need} pictures; its SPS allows {allowed})")
+        if excluded:
+            log("  excluded: " + "; ".join(excluded))
+        groups = {}
+        for h, n2, px in clean:
+            groups.setdefault(px, []).append((h, n2))
+        (vps, sps2, pps), names = clean[0][0], clean[0][1]
+        rep.field("video.encoder", f"x265 ({ver}, assumed)", "inferred",
                   "no settings string in the stream; x265 preset headers decode it")
-        rep.field("video.parameter_sets", "x265 preset headers", "verified",
-                  f"presets {', '.join(names)} (identical headers); libde265 clean over {f} frames")
+        if x265:
+            rep.field("video.x265_preset", x265, "given", "--x265")
+            tag = "given"
+        elif len(groups) == 1:
+            tag = "verified"
+        else:
+            tag = "inferred"
+            alts = [n2[0] for px, members in groups.items() for _, n2 in members[:1]]
+            log(f"  {len(clean)} header sets decode cleanly and give {len(groups)} different pictures: "
+                f"{', '.join(alts)}. Using {names[0]} (most common); pass --x265 to choose.")
+        others = sorted({n for _, ns, _ in clean[1:] for n in ns[:1]})
+        rep.field("video.parameter_sets", "x265 preset headers", tag,
+                  f"presets {', '.join(names)} (identical headers); libde265 clean over {f} frames" +
+                  (f"; {len(excluded)} excluded by picture reordering" if excluded else "") +
+                  ("" if len(groups) == 1 else
+                   f"; {len(groups)} different pictures among clean candidates ({', '.join(others)})"),
+                  hint=None if len(groups) == 1 else "--x265 PRESET[/TUNE]")
         if rows:
             rep.field("video.ctb_rows", rows, "derived", "keyframe entry points (wavefront substreams)")
         rep.field("video.coded_size", f"{cw}x{ch}", "verified" if len(found) == 1 else "inferred",
                   f"libde265 check over {f} frames" + ("" if len(found) == 1 else f"; {len(found)} sizes consistent"),
                   hint="--size WxH")
-        return vps, hevc.rewrite_sps(sps, (cw, ch)), pps, f"x265 preset headers ({', '.join(names)}), coded {cw}x{ch}"
+        return vps, sps2, pps, f"x265 preset headers ({', '.join(names)}), coded {cw}x{ch}"
     raise SystemExit("no x265 preset's headers decode this stream: needs a reference, a profile, "
                      "or the (unimplemented) general HEVC parameter search")

@@ -131,6 +131,15 @@ and `hvc1`/`hvcC` output.
   height crop is below the 3-line evidence threshold (608 inferred, flagged `<- check`), frame-exact
   with `--size 658x606`; `synthetic_crash.mp4` as above.
 
+- **"Decodes cleanly" is not "correct".** A `-preset medium -tune animation` file decoded cleanly
+  under 4 header sets; the first one tried (plain medium) gave wrong pixels in all 106 frames while the
+  report said *verified*. Fixed (METHODS H7a): all candidates are now tested at the chosen size;
+  zerolatency headers are excluded when the stream reorders pictures; the rest are grouped by decoded
+  pixels, and more than one group makes the result *inferred* with the alternatives listed (`--x265`
+  chooses). Plain-vs-animation (deblocking strength only) stays undecidable without a picture-quality
+  judgement (M5), so most x265 files now report *inferred* headers: accurate, if less flattering.
+- **x265 4.1 files recover with x265 4.2 candidates** (all regression cases unchanged).
+
 Not yet: x265 settings SEI when it *is* in the stream (raw x265 CLI output); 10-bit; non-x265 HEVC
 (phones), which is M4/M5 territory.
 

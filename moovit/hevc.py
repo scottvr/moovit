@@ -120,7 +120,9 @@ def parse_sps(nal):
     s["log2_poc"] = bs.ue() + 4
     ordering = bs.u(1)
     for _ in range(0 if ordering else s["max_sub_layers_minus1"], s["max_sub_layers_minus1"] + 1):
-        bs.ue(); bs.ue(); bs.ue()
+        s["max_dec_pic_buffering"] = bs.ue() + 1
+        s["max_num_reorder"] = bs.ue()
+        bs.ue()
     s["min_cb"] = 1 << (bs.ue() + 3)
     s["ctb"] = s["min_cb"] << bs.ue()
     bs.ue(); bs.ue(); bs.ue(); bs.ue()              # transform block sizes, hierarchy depths
@@ -324,6 +326,15 @@ def presentation_order(first_slices, sps, pps):
     for p, i in enumerate(order):
         pres[i] = p
     return pres
+
+
+def observed_reorder(pres):
+    """The largest number of pictures that precede a picture in decode order and follow it in output
+    order: a lower bound for sps_max_num_reorder_pics (H.265 7.4.3.2.1)."""
+    best = 0
+    for i, p in enumerate(pres):
+        best = max(best, sum(1 for q in pres[:i] if q > p))
+    return best
 
 
 # ---------------------------------------------------------------- strict decode check

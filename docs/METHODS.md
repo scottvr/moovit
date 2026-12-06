@@ -334,9 +334,32 @@ Search, per surviving candidate, with checks run in parallel:
    matches before H5 removed them). After 8 such failures with no confirmed size the candidate is
    dropped: a candidate that passes H5 by coincidence (e.g. superfast/zerolatency, SAO off, against a
    grain-tuned file) otherwise yields thousands of keyframe-only matches.
+The search order is unchanged by H7a: the first confirmed size fixes the geometry; H7a then decides
+between header sets at that size.
 The first stage with a confirmed size wins. One confirmed size: `video.coded_size` *verified*;
 several: *inferred*, listed in the log. The SPS is rewritten with the coded size (bit-exact copy of
 every other field; a round trip of an unchanged SPS reproduces it byte for byte).
+
+### H7a. A clean decode verifies syntax, not the picture
+Header sets that differ only in reconstruction fields (deblocking offsets, chroma QP offsets, intra
+smoothing) all decode without a complaint, and give different pixels: a `-preset medium -tune
+animation` file decoded cleanly under 4 candidates, and the first (plain medium) was wrong in every
+frame. So after H7 picks the size, **every** candidate is decoded at that size; those decoding cleanly
+over the 12 access units are then:
+1. **excluded by picture reordering** (*derived*): POC order over the first 240 access units gives the
+   largest number of pictures that precede a picture in decode order and follow it in output order;
+   a candidate whose SPS `sps_max_num_reorder_pics` is smaller cannot have produced the stream (x265's
+   zerolatency headers declare 0; files with B-frames reorder 2);
+2. **grouped by decoded pixels** (SHA-256 of FFmpeg's raw output for the 12 units).
+One pixel group: `video.parameter_sets` *verified*. Several: *inferred*, the first candidate in
+preset order is used, and the alternatives are listed; `--x265 PRESET[/TUNE]` picks one (*given*).
+Deciding between pixel groups without outside information needs a judgement of picture quality
+(roadmap M5).
+
+### H4a. Candidate cache
+The candidates of H4 are cached in `~/.cache/moovit` (or `$MOOVIT_CACHE`), keyed by the libx265 build
+string read from the settings SEI of a 1-frame encode (e.g. `x265 (build 216) - 4.2+1-…`) and the
+preset/tune lists. Synthetic files encoded with x265 4.1 recovered unchanged with candidates from 4.2.
 
 ### H8. HEVC display size
 As E5, with MinCb in place of the 16-pixel macroblock: `--size` (*given*, refused unless it rounds up
