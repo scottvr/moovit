@@ -357,7 +357,7 @@ for VPS, SPS and PPS with `array_completeness` 1.
 
 *Code:* `segment.detect_video_codec`, `segment.Codec`, `hevc.py`, `hevc_search.py`,
 `recover.choose_hevc`, `mp4mux.hvc1`. *First published:* 12cb8fd; grain/animation tunes and the
-confirmation cap in GRAIN-COMMIT.
+confirmation cap in b471f38.
 
 ## G. Test methods
 
