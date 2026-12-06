@@ -340,7 +340,7 @@ The first stage with a confirmed size wins. One confirmed size: `video.coded_siz
 several: *inferred*, listed in the log. The SPS is rewritten with the coded size (bit-exact copy of
 every other field; a round trip of an unchanged SPS reproduces it byte for byte).
 
-### H7a. A clean decode verifies syntax, not the picture
+### H7a. A clean decode verifies syntax, not the picture (first published 478d93c)
 Header sets that differ only in reconstruction fields (deblocking offsets, chroma QP offsets, intra
 smoothing) all decode without a complaint, and give different pixels: a `-preset medium -tune
 animation` file decoded cleanly under 4 candidates, and the first (plain medium) was wrong in every
@@ -356,7 +356,7 @@ preset order is used, and the alternatives are listed; `--x265 PRESET[/TUNE]` pi
 Deciding between pixel groups without outside information needs a judgement of picture quality
 (roadmap M5).
 
-### H4a. Candidate cache
+### H4a. Candidate cache (first published 478d93c)
 The candidates of H4 are cached in `~/.cache/moovit` (or `$MOOVIT_CACHE`), keyed by the libx265 build
 string read from the settings SEI of a 1-frame encode (e.g. `x265 (build 216) - 4.2+1-…`) and the
 preset/tune lists. Synthetic files encoded with x265 4.1 recovered unchanged with candidates from 4.2.
