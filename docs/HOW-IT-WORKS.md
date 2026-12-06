@@ -35,10 +35,10 @@ Even with no index, the `mdat` is far from random:
   at a frame start almost never produces a believable length *and* header *and* a chain of further
   units that lands exactly on the next frame.
 - **Audio frames have no sync marker** in MP4 (unlike `.aac` files, which use ADTS headers). But each
-  AAC frame ends with an end marker, and a decoder given too few bytes runs out before reaching it.
-  moovit takes the shortest run of bytes that FFmpeg's AAC decoder accepts as one whole frame. That
-  this is always the real frame is an observation, not a rule of the AAC standard: it held for every
-  frame in testing (several encoders, a one-hour file), but another encoder or decoder could behave
+  AAC frame ends with an end marker, and a decoder given too few bytes should run out before
+  reaching it. moovit takes the shortest run of bytes that FFmpeg's AAC decoder accepts as one whole
+  frame. That this is the real frame is not a rule of the AAC standard; it held for every frame
+  checked in testing (several encoders, a one-hour file), but another encoder or decoder could behave
   differently. METHODS.md B3 gives the details.
 - **Many encoders leave notes.** x264 writes its complete settings as a text string inside the
   first frame. x265 writes one too, but when FFmpeg puts x265 video into an MP4 the string goes into

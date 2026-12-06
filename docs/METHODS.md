@@ -69,12 +69,14 @@ What is specified and what is only observed:
   `ID_END`, then `byte_alignment()`. The MP4 sample holding it normally contains exactly that block,
   so its last byte holds `ID_END` or the alignment bits. Nothing in the specification says how a
   decoder treats a prefix of the wrong length.
-- *Observed* with FFmpeg's AAC decoder (through PyAV), not established for AAC streams in general:
-  (a) every prefix shorter than the true frame was rejected; (b) the accepted lengths formed one
+- *Assumed* about FFmpeg's AAC decoder (through PyAV), not established for AAC streams in general:
+  (a) every prefix shorter than the true frame is rejected; (b) the accepted lengths form one
   contiguous window `[true, true + k)`, because a longer prefix still decodes as one frame until its
-  tail itself becomes a second frame; (c) so the shortest accepted length was the sample size the
-  muxer wrote. Evidence: boundary scoring against `ffprobe` (G) on FFmpeg-AAC, fdk-aac, HE-AAC and
-  32 kHz mono files, a one-hour file with 87k six-byte silent frames, and the padding tests.
+  tail itself becomes a second frame. The search does not try every length, so (a) and (b) have not
+  been checked frame by frame; they are the explanation for (c).
+- *Observed:* (c) the length the search returned equalled the sample size the muxer wrote, for every
+  frame scored against `ffprobe` (G): FFmpeg-AAC, fdk-aac, HE-AAC and 32 kHz mono files, a one-hour
+  file with 87k six-byte silent frames, and the padding tests.
 - *Not guaranteed:* a cut-short prefix could by chance parse through to an `ID_END`; an encoder could
   leave bytes after the alignment in the same sample; another decoder or FFmpeg version could accept
   different lengths. If (b) fails, step 2's bisection can return an accepted length that is not the
@@ -90,7 +92,8 @@ The procedure relies on (a)–(c):
 3. If no stride lands in the window, repeat step 2 with stride 1.
 4. Bounds: 4 ≤ L ≤ min(6144, end − pos). No accepted length → not an audio frame.
 
-*Code:* `segment.AacOracle.frame_len`. *First published:* 93f2f43.
+*Code:* `segment.AacOracle.frame_len`. *First published:* 93f2f43; specified/assumed/observed
+split in 4e39b05.
 
 ### B4. Vetting weak audio calls
 An accepted audio frame is kept immediately if it is at least 16 bytes long and does not start with a
@@ -302,7 +305,7 @@ What each *verified* field covers:
 
 A *verified* value is therefore consistent with the stream as far as that check reaches; it is not
 proof that it equals the original. Comparison with the original is a test method (G), not part of
-recovery. Printed after recovery and
+recovery. *Definition first published:* 4e39b05. Printed after recovery and
 written as `report.json` with the tool versions, command line, frame counts, and SHA-256 hashes of the
 input and output.
 *Code:* `report.py`. *First published:* 70d1a39 (design in c336c1c).

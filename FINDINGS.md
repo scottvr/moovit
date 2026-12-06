@@ -22,7 +22,7 @@ can be reconstructed blind.
 | video AU boundaries | walk length prefixes; sanity-check NAL header, slice header, trailing bits | `segment.py` |
 | audio frame boundaries | shortest prefix that libavcodec decodes as exactly one clean AAC frame (observed, not specified: the accepted lengths form a window `[true, true+k)`; METHODS B3) | `segment.py` |
 | audio config | the ASC that exactly tiles the most audio gaps; channels from the first syntax element | `segment.py` |
-| SPS/PPS | parse the x264 SEI options → dummy x264 encode per candidate resolution → patch `pic_init_qp` (= int(crf) or qp) → decode oracle; pick the **largest** error-free MB grid | `recover.py`, `h264.py` |
+| SPS/PPS | in-band sets if present; else parse the x264 SEI options → one dummy x264 encode → patch `pic_init_qp` (= int(crf) or qp) → rewrite the geometry per candidate → decode check; height from concealment counts (METHODS E1–E4) | `recover.py`, `h264.py` |
 | presentation order | POC from slice headers (type 0) → ctts | `h264.py` |
 | timing | video AUs ÷ (AAC frames × 1024/sr), snapped to standard fps; this also breaks the 44.1k/48k tie | `recover.py` |
 | output | original bytes kept in place + new moov whose stco points at them (no remux) | `mp4mux.py` |
@@ -45,9 +45,8 @@ Three kinds of check appear in this document. They are not interchangeable:
    this kind of check.
 
 ## Results (blind; each file cut at 60%, so the moov is gone and the mdat is cut mid-packet)
-Measured with the first prototype (93f2f43) on `dev/mkcorpus.sh` output; later changes are rechecked
-on a subset of these files. Segmentation scored against ffprobe ground truth: **100% exact** on 9
-files (a 10th, fragmented, is out of scope). The files cover:
+Measured with the first prototype (93f2f43). Segmentation scored against ffprobe ground truth:
+**100% exact** on 9 files (a 10th, fragmented, is out of scope). The files cover:
 - baseline/CAVLC
 - main
 - high + 3 B-frames
@@ -74,8 +73,9 @@ Audio was identical except for the last frame at the cut, plus the priming frame
   So regeneration with a modern x264 alone holds for roughly 2012 onward. **Solved in 678e7b6:**
   the `frame_num` width is now read off the bitstream and the POC fields are searched (METHODS E3),
   and a file whose best candidate still decodes with errors is refused instead of written
-  (METHODS E6). A core 96 test file (640x360, 3 B-frames, AAC) now recovers all 150 frames before the
-  cut, and the result decodes with no FFmpeg warnings. It has not been compared frame by frame with
+  (METHODS E6). A core 96 test file (640x360, 3 B-frames, AAC), cut mid-file, now
+  recovers 150 video frames; the only unattributed bytes are the 1,081 after the last frame, and the
+  result decodes with no FFmpeg warnings. It has not been compared frame by frame with
   its original since the change.
 - **In-band parameter sets. Solved in 678e7b6** (METHODS E1). Some muxing paths (e.g.
   `ffmpeg -i raw.264 -c copy out.mp4`) keep SPS/PPS inside the first sample; they are now used as-is
